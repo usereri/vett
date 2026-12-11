@@ -124,11 +124,21 @@ pub struct ExtensionRisk {
 pub fn extension_risk(name: &str) -> Option<ExtensionRisk> {
     use RiskLevel::*;
     Some(match name {
-        "PermanentDelegate" => ExtensionRisk { points: -20, level: Fail, detail: "A permanent delegate can transfer or burn tokens out of any holder's account." },
-        "DefaultAccountState" => ExtensionRisk { points: -15, level: Fail, detail: "New token accounts start restricted (often frozen until the issuer approves them)." },
+        "PermanentDelegate" => ExtensionRisk {
+            points: -20,
+            level: Fail,
+            detail: "A permanent delegate can transfer or burn tokens out of any holder's account.",
+        },
+        "DefaultAccountState" => ExtensionRisk {
+            points: -15,
+            level: Fail,
+            detail: "New token accounts start restricted (often frozen until the issuer approves them).",
+        },
         "NonTransferable" => ExtensionRisk { points: -10, level: Fail, detail: "Tokens cannot be transferred, so they cannot be sold." },
         "PausableConfig" => ExtensionRisk { points: -10, level: Warn, detail: "A pause authority can halt all transfers at any time." },
-        "TransferHook" => ExtensionRisk { points: -8, level: Warn, detail: "A custom program runs on every transfer and can block or tax it." },
+        "TransferHook" => {
+            ExtensionRisk { points: -8, level: Warn, detail: "A custom program runs on every transfer and can block or tax it." }
+        }
         "MintCloseAuthority" => ExtensionRisk { points: -4, level: Warn, detail: "An authority can close the mint account." },
         "TransferFeeConfig" => ExtensionRisk { points: -4, level: Warn, detail: "Transfers can be taxed by a fee the authority controls." },
         _ => return None,
@@ -164,12 +174,12 @@ pub fn parse_extensions(data: &[u8]) -> Vec<ParsedExtension> {
     }
     // Padded layout (AccountType at 165) is the norm; some mints put it right after the 82-byte base.
     for type_index in [165usize, 82] {
-        if data.len() > type_index && data[type_index] == 1 {
-            if let Some(parsed) = walk_tlv(data, type_index + 1) {
-                if !parsed.is_empty() {
-                    return parsed;
-                }
-            }
+        if data.len() > type_index
+            && data[type_index] == 1
+            && let Some(parsed) = walk_tlv(data, type_index + 1)
+            && !parsed.is_empty()
+        {
+            return parsed;
         }
     }
     Vec::new()

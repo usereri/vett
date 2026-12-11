@@ -48,7 +48,13 @@ pub fn check_price_guard(i: &GuardInput, limits: &GuardLimits) -> GuardResult {
     let out_units = i.out_amount as f64 / 10f64.powi(i.out_decimals as i32);
 
     if !(in_units > 0.0 && out_units > 0.0 && i.in_price_usd > 0.0 && i.out_price_usd > 0.0) {
-        return GuardResult { ok: false, quote_efficiency: 0.0, deviation: f64::NAN, price_impact: i.price_impact, reasons: vec!["missing price or empty quote".into()] };
+        return GuardResult {
+            ok: false,
+            quote_efficiency: 0.0,
+            deviation: f64::NAN,
+            price_impact: i.price_impact,
+            reasons: vec!["missing price or empty quote".into()],
+        };
     }
 
     let paid_per_out = in_units * i.in_price_usd / out_units;
@@ -71,7 +77,15 @@ mod tests {
 
     // 0.01 SOL (9 decimals) at $100 = $1 in.
     fn input(out_amount: u64, out_price: f64, impact: f64) -> GuardInput {
-        GuardInput { in_amount: 10_000_000, out_amount, in_decimals: 9, out_decimals: 6, in_price_usd: 100.0, out_price_usd: out_price, price_impact: impact }
+        GuardInput {
+            in_amount: 10_000_000,
+            out_amount,
+            in_decimals: 9,
+            out_decimals: 6,
+            in_price_usd: 100.0,
+            out_price_usd: out_price,
+            price_impact: impact,
+        }
     }
 
     #[test]

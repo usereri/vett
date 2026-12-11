@@ -71,19 +71,17 @@ pub fn metadata_pda(mint: &str) -> Option<Pubkey> {
 }
 
 pub async fn read_metadata(rpc: &SolanaRpc, mint: &str, extensions: &[ParsedExtension]) -> TokenMetadata {
-    if let Some(pda) = metadata_pda(mint) {
-        if let Ok(Some(info)) = rpc.get_account_info(&pda.to_string()).await {
-            if info.owner == METADATA_PROGRAM {
-                if let Some((name, symbol)) = parse_metaplex_metadata(&info.data) {
-                    return TokenMetadata { name: Some(name), symbol: Some(symbol), source: Some(MetadataSource::Metaplex) };
-                }
-            }
-        }
+    if let Some(pda) = metadata_pda(mint)
+        && let Ok(Some(info)) = rpc.get_account_info(&pda.to_string()).await
+        && info.owner == METADATA_PROGRAM
+        && let Some((name, symbol)) = parse_metaplex_metadata(&info.data)
+    {
+        return TokenMetadata { name: Some(name), symbol: Some(symbol), source: Some(MetadataSource::Metaplex) };
     }
-    if let Some(ext) = extensions.iter().find(|e| e.type_id == 19) {
-        if let Some((name, symbol)) = parse_token2022_metadata(ext) {
-            return TokenMetadata { name: Some(name), symbol: Some(symbol), source: Some(MetadataSource::Token2022) };
-        }
+    if let Some(ext) = extensions.iter().find(|e| e.type_id == 19)
+        && let Some((name, symbol)) = parse_token2022_metadata(ext)
+    {
+        return TokenMetadata { name: Some(name), symbol: Some(symbol), source: Some(MetadataSource::Token2022) };
     }
     TokenMetadata::default()
 }

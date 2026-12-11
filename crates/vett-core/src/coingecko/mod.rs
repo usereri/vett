@@ -124,20 +124,28 @@ impl CoinGecko {
     }
 
     /// GET `path` with `query`, decoded as `T`. `ttl` enables the response cache.
-    pub async fn get<T: DeserializeOwned>(&self, path: &str, query: &impl Serialize, ttl: Option<Duration>) -> Result<CgResponse<T>, CgError> {
+    pub async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &impl Serialize,
+        ttl: Option<Duration>,
+    ) -> Result<CgResponse<T>, CgError> {
         let qs = serde_urlencoded::to_string(query)?;
         let endpoint = if qs.is_empty() { path.to_string() } else { format!("{path}?{qs}") };
 
-        if ttl.is_some() {
-            if let Some((bytes, fetched_at)) = self.cache.get(&endpoint) {
-                self.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-                let body = serde_json::from_slice(&bytes).map_err(|source| CgError::Decode { endpoint: endpoint.clone(), source })?;
-                return Ok(CgResponse { body, endpoint, fetched_at, cached: true });
-            }
+        if ttl.is_some()
+            && let Some((bytes, fetched_at)) = self.cache.get(&endpoint)
+        {
+            self.stats.cache_hits.fetch_add(1, Ordering::Relaxed);
+            let body = serde_json::from_slice(&bytes).map_err(|source| CgError::Decode { endpoint: endpoint.clone(), source })?;
+            return Ok(CgResponse { body, endpoint, fetched_at, cached: true });
         }
 
         let url_path = match self.plan {
-            Plan::Public => path.strip_prefix("/onchain").filter(|_| path.starts_with("/onchain/")).ok_or_else(|| CgError::NeedsKey { path: path.into() })?,
+            Plan::Public => path
+                .strip_prefix("/onchain")
+                .filter(|_| path.starts_with("/onchain/"))
+                .ok_or_else(|| CgError::NeedsKey { path: path.into() })?,
             _ => path,
         };
         let url = if qs.is_empty() { format!("{}{url_path}", self.plan.base()) } else { format!("{}{url_path}?{qs}", self.plan.base()) };
@@ -192,7 +200,8 @@ impl CoinGecko {
     /* ---------------- Onchain: pools ---------------- */
 
     pub async fn new_pools(&self, network: &str, page: u32) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
-        self.get(&format!("/onchain/networks/{network}/new_pools"), &[("page", page.to_string().as_str()), ("include", INCLUDE_POOL)], None).await
+        self.get(&format!("/onchain/networks/{network}/new_pools"), &[("page", page.to_string().as_str()), ("include", INCLUDE_POOL)], None)
+            .await
     }
 
     pub async fn trending_pools(&self, network: &str, duration: &str) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
@@ -211,7 +220,8 @@ impl CoinGecko {
     }
 
     pub async fn token_pools(&self, network: &str, token: &str) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
-        self.get(&format!("/onchain/networks/{network}/tokens/{token}/pools"), &[("include", INCLUDE_POOL)], Some(Duration::from_secs(30))).await
+        self.get(&format!("/onchain/networks/{network}/tokens/{token}/pools"), &[("include", INCLUDE_POOL)], Some(Duration::from_secs(30)))
+            .await
     }
 
     pub async fn search_pools(&self, query: &str, network: Option<&str>) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
@@ -233,7 +243,14 @@ impl CoinGecko {
         self.get(&format!("/onchain/networks/{network}/pools/{pool}/liquidity_events"), &(), Some(Duration::from_secs(15))).await
     }
 
-    pub async fn pool_ohlcv(&self, network: &str, pool: &str, timeframe: &str, aggregate: u32, limit: u32) -> Result<CgResponse<JsonApi<Resource<OhlcvAttributes>>>, CgError> {
+    pub async fn pool_ohlcv(
+        &self,
+        network: &str,
+        pool: &str,
+        timeframe: &str,
+        aggregate: u32,
+        limit: u32,
+    ) -> Result<CgResponse<JsonApi<Resource<OhlcvAttributes>>>, CgError> {
         self.get(
             &format!("/onchain/networks/{network}/pools/{pool}/ohlcv/{timeframe}"),
             &[("aggregate", aggregate.to_string()), ("limit", limit.to_string())],
@@ -258,12 +275,26 @@ impl CoinGecko {
     }
 
     /// Analyst+.
-    pub async fn top_holders(&self, network: &str, token: &str, holders: u32) -> Result<CgResponse<JsonApi<Resource<TopHoldersAttributes>>>, CgError> {
-        self.get(&format!("/onchain/networks/{network}/tokens/{token}/top_holders"), &[("holders", holders.to_string())], Some(Duration::from_secs(120))).await
+    pub async fn top_holders(
+        &self,
+        network: &str,
+        token: &str,
+        holders: u32,
+    ) -> Result<CgResponse<JsonApi<Resource<TopHoldersAttributes>>>, CgError> {
+        self.get(
+            &format!("/onchain/networks/{network}/tokens/{token}/top_holders"),
+            &[("holders", holders.to_string())],
+            Some(Duration::from_secs(120)),
+        )
+        .await
     }
 
     /// Price guard reference. Works keyless via the public API too.
-    pub async fn onchain_token_price(&self, network: &str, addresses: &[&str]) -> Result<CgResponse<JsonApi<Resource<TokenPriceAttributes>>>, CgError> {
+    pub async fn onchain_token_price(
+        &self,
+        network: &str,
+        addresses: &[&str],
+    ) -> Result<CgResponse<JsonApi<Resource<TokenPriceAttributes>>>, CgError> {
         self.get(&format!("/onchain/simple/networks/{network}/token_price/{}", addresses.join(",")), &(), None).await
     }
 }

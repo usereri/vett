@@ -40,7 +40,16 @@ fn pyusd_token2022_extensions_and_metadata() {
     let m = parse_mint(&data).unwrap();
     assert_eq!(
         m.extension_names(),
-        vec!["MintCloseAuthority", "PermanentDelegate", "TransferFeeConfig", "ConfidentialTransferMint", "ConfidentialTransferFeeConfig", "TransferHook", "MetadataPointer", "TokenMetadata"]
+        vec![
+            "MintCloseAuthority",
+            "PermanentDelegate",
+            "TransferFeeConfig",
+            "ConfidentialTransferMint",
+            "ConfidentialTransferFeeConfig",
+            "TransferHook",
+            "MetadataPointer",
+            "TokenMetadata"
+        ]
     );
     let risky: i32 = m.extensions.iter().filter_map(|e| extension_risk(&e.name)).map(|r| r.points).sum();
     assert_eq!(risky, -4 - 20 - 4 - 8);

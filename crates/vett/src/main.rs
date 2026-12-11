@@ -33,7 +33,9 @@ enum Cmd {
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .init();
 
     match Cli::parse().cmd {
         Cmd::Check { mint, json } => {
@@ -43,7 +45,12 @@ async fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&facts)?);
             } else {
-                println!("{} ({}, {})", r.metadata.name.as_deref().unwrap_or("?"), r.metadata.symbol.as_deref().unwrap_or("?"), r.program.as_str());
+                println!(
+                    "{} ({}, {})",
+                    r.metadata.name.as_deref().unwrap_or("?"),
+                    r.metadata.symbol.as_deref().unwrap_or("?"),
+                    r.program.as_str()
+                );
                 for f in facts.all() {
                     println!("  [{}] {} = {}  <{}>", f.id, f.key, f.value, f.source.url);
                 }

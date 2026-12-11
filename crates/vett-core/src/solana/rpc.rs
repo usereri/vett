@@ -82,10 +82,10 @@ impl SolanaRpc {
 
     pub async fn call<T: DeserializeOwned>(&self, method: &str, params: Value, opts: CallOpts) -> Result<T, RpcError> {
         let cache_key = format!("{method}:{params}");
-        if opts.cache_ttl.is_some() {
-            if let Some(v) = self.cache.get(&cache_key) {
-                return serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()));
-            }
+        if opts.cache_ttl.is_some()
+            && let Some(v) = self.cache.get(&cache_key)
+        {
+            return serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()));
         }
         let n = self.endpoints.len();
         let max_attempts = opts.max_attempts.unwrap_or(n * 2);
@@ -151,7 +151,8 @@ impl SolanaRpc {
         struct Resp {
             value: Option<Raw>,
         }
-        let r: Resp = self.call("getAccountInfo", json!([address, { "encoding": "base64", "commitment": "confirmed" }]), CallOpts::default()).await?;
+        let r: Resp =
+            self.call("getAccountInfo", json!([address, { "encoding": "base64", "commitment": "confirmed" }]), CallOpts::default()).await?;
         let Some(raw) = r.value else { return Ok(None) };
         let data = base64::engine::general_purpose::STANDARD.decode(raw.data.0).map_err(|e| RpcError::Decode(e.to_string()))?;
         Ok(Some(AccountInfo { lamports: raw.lamports, owner: raw.owner, data }))

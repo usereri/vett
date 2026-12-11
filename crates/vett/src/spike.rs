@@ -8,8 +8,8 @@ use base64::Engine;
 use clap::Subcommand;
 use vett_core::FactSet;
 use vett_core::autopilot::{GuardInput, GuardLimits, check_price_guard};
-use vett_core::coingecko::types::{MegafilterParams, num};
 use vett_core::coingecko::CoinGecko;
+use vett_core::coingecko::types::{MegafilterParams, num};
 use vett_core::jev::{Jev, Question};
 use vett_core::jupiter::{Jupiter, SOL_MINT, USDC_MINT};
 use vett_core::solana::{SolanaRpc, inspect_mint};
@@ -70,24 +70,24 @@ async fn coingecko() -> Result<()> {
         );
     }
 
-    if let Some(first) = fresh.body.data.first() {
-        if let Some(base) = first.rel_address("base_token") {
-            let info = cg.token_info("solana", base).await?;
-            let a = &info.body.data.attributes;
-            println!(
-                "\ntoken info {}: gt_score={:?} mint_authority={:?} freeze_authority={:?} holders={:?} launchpad_completed={:?} dev_holding={:?}",
-                a.symbol.as_deref().unwrap_or("?"),
-                a.gt_score,
-                a.mint_authority,
-                a.freeze_authority,
-                a.holders.as_ref().and_then(|h| h.count),
-                a.launchpad_details.as_ref().map(|l| l.completed),
-                a.developer_holding_percentage,
-            );
-            let trades = cg.pool_trades("solana", &first.attributes.address, None).await?;
-            let buys = trades.body.data.iter().filter(|t| t.attributes.kind == vett_core::coingecko::types::TradeKind::Buy).count();
-            println!("trades: {} (buys {buys})", trades.body.data.len());
-        }
+    if let Some(first) = fresh.body.data.first()
+        && let Some(base) = first.rel_address("base_token")
+    {
+        let info = cg.token_info("solana", base).await?;
+        let a = &info.body.data.attributes;
+        println!(
+            "\ntoken info {}: gt_score={:?} mint_authority={:?} freeze_authority={:?} holders={:?} launchpad_completed={:?} dev_holding={:?}",
+            a.symbol.as_deref().unwrap_or("?"),
+            a.gt_score,
+            a.mint_authority,
+            a.freeze_authority,
+            a.holders.as_ref().and_then(|h| h.count),
+            a.launchpad_details.as_ref().map(|l| l.completed),
+            a.developer_holding_percentage,
+        );
+        let trades = cg.pool_trades("solana", &first.attributes.address, None).await?;
+        let buys = trades.body.data.iter().filter(|t| t.attributes.kind == vett_core::coingecko::types::TradeKind::Buy).count();
+        println!("trades: {} (buys {buys})", trades.body.data.len());
     }
 
     if cg.has_analyst() {
@@ -110,7 +110,8 @@ async fn coingecko() -> Result<()> {
         if let Some(top) = mf.body.data.first() {
             if let Some(base) = top.rel_address("base_token") {
                 let h = cg.top_holders("solana", base, 10).await?;
-                let pcts: Vec<_> = h.body.data.attributes.holders.iter().take(3).map(|h| format!("{}%", h.percentage.as_deref().unwrap_or("?"))).collect();
+                let pcts: Vec<_> =
+                    h.body.data.attributes.holders.iter().take(3).map(|h| format!("{}%", h.percentage.as_deref().unwrap_or("?"))).collect();
                 println!("top holders: {}", pcts.join(", "));
             }
             let liq = cg.pool_liquidity_events("solana", &top.attributes.address).await?;
@@ -133,7 +134,12 @@ async fn jupiter(pubkey: Option<String>) -> Result<()> {
     let jup = Jupiter::from_env();
     let amount = 10_000_000u64; // 0.01 SOL
     let quote = jup.quote(SOL_MINT, USDC_MINT, amount, 100).await?;
-    println!("quote: 0.01 SOL -> {} USDC via {}, impact {}", quote.out_amount_u64() as f64 / 1e6, quote.route_labels().join(" > "), quote.price_impact_pct);
+    println!(
+        "quote: 0.01 SOL -> {} USDC via {}, impact {}",
+        quote.out_amount_u64() as f64 / 1e6,
+        quote.route_labels().join(" > "),
+        quote.price_impact_pct
+    );
 
     let cg = CoinGecko::from_env()?;
     let prices = cg.onchain_token_price("solana", &[SOL_MINT, USDC_MINT]).await?;
@@ -144,7 +150,15 @@ async fn jupiter(pubkey: Option<String>) -> Result<()> {
     println!("CoinGecko onchain ({:?}): SOL ${sol}, USDC ${usdc}", cg.plan());
 
     let g = check_price_guard(
-        &GuardInput { in_amount: quote.in_amount_u64(), out_amount: quote.out_amount_u64(), in_decimals: 9, out_decimals: 6, in_price_usd: sol, out_price_usd: usdc, price_impact: quote.price_impact() },
+        &GuardInput {
+            in_amount: quote.in_amount_u64(),
+            out_amount: quote.out_amount_u64(),
+            in_decimals: 9,
+            out_decimals: 6,
+            in_price_usd: sol,
+            out_price_usd: usdc,
+            price_impact: quote.price_impact(),
+        },
         &GuardLimits::default(),
     );
     println!(
@@ -189,7 +203,8 @@ async fn jev() -> Result<()> {
     q.insert(
         "decision".to_string(),
         Question::Choice {
-            instructions: "Given this new Solana token's onchain safety and trading data, what should a cautious small-size trading agent do?".into(),
+            instructions:
+                "Given this new Solana token's onchain safety and trading data, what should a cautious small-size trading agent do?".into(),
             criteria: BTreeMap::from([
                 ("buy".into(), "Safety checks pass, demand looks organic and liquidity can absorb a small buy and sell.".into()),
                 ("watch".into(), "No red flags, but demand or liquidity is not yet convincing.".into()),
@@ -204,12 +219,18 @@ async fn jev() -> Result<()> {
             criteria: ["very unlikely", "unlikely", "uncertain", "likely", "very likely"].map(String::from).to_vec(),
         },
     );
-    q.insert("organic_demand".to_string(), Question::Noul { instructions: "Do the buyers look organic rather than wash trading or bots?".into() });
+    q.insert(
+        "organic_demand".to_string(),
+        Question::Noul { instructions: "Do the buyers look organic rather than wash trading or bots?".into() },
+    );
 
     let d = jev.decide(&state, &q).await?;
     println!("latency: {} ms", d.latency.as_millis());
     for (k, a) in &d.answers {
-        println!("  {k}: choice={:?} score={:?} noul={:?} probs={:?} confidence={:?}", a.choice, a.score, a.noul, a.probabilities, a.confidence);
+        println!(
+            "  {k}: choice={:?} score={:?} noul={:?} probs={:?} confidence={:?}",
+            a.choice, a.score, a.noul, a.probabilities, a.confidence
+        );
     }
     println!("raw response:\n{}", serde_json::to_string_pretty(&d.raw)?);
     Ok(())

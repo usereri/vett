@@ -15,6 +15,8 @@ pub struct MintInspection {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InspectError {
+    #[error("{0:?} is not a valid Solana address")]
+    InvalidAddress(String),
     #[error("mint account {0} not found on Solana mainnet")]
     NotFound(String),
     #[error("account {mint} is owned by {owner}, not a token program")]
@@ -26,13 +28,19 @@ pub enum InspectError {
 }
 
 pub async fn inspect_mint(rpc: &SolanaRpc, mint: &str, facts: Option<&mut FactSet>) -> Result<MintInspection, InspectError> {
+    let mint = mint.trim();
+    if <solana_pubkey::Pubkey as std::str::FromStr>::from_str(mint).is_err() {
+        return Err(InspectError::InvalidAddress(mint.to_string()));
+    }
     let account = rpc.get_account_info(mint).await?.ok_or_else(|| InspectError::NotFound(mint.to_string()))?;
-    let program = TokenProgram::from_owner(&account.owner).ok_or_else(|| InspectError::NotAMint { mint: mint.into(), owner: account.owner.clone() })?;
+    let program = TokenProgram::from_owner(&account.owner)
+        .ok_or_else(|| InspectError::NotAMint { mint: mint.into(), owner: account.owner.clone() })?;
     let state = parse_mint(&account.data)?;
     let metadata = read_metadata(rpc, mint, &state.extensions).await;
 
     if let Some(fs) = facts {
-        let src = Source::new(SourceKind::Rpc, "Solana mint account (getAccountInfo)", links::solscan_token(mint)).endpoint("getAccountInfo");
+        let src =
+            Source::new(SourceKind::Rpc, "Solana mint account (getAccountInfo)", links::solscan_token(mint)).endpoint("getAccountInfo");
         fs.add("mint.program", program.as_str(), src.clone(), Some(Unit::Text));
         let auth_src = |a: &Option<String>| a.as_deref().map(|a| src.with_url(links::solscan_account(a))).unwrap_or_else(|| src.clone());
         fs.add("mint.mint_authority", &state.mint_authority, auth_src(&state.mint_authority), Some(Unit::Address));

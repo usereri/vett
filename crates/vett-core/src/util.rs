@@ -9,7 +9,7 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// Sliding-window limiter: at most `per_minute` acquisitions in any 60s window.
 pub struct RateLimiter {
     per_minute: usize,
-    stamps: tokio::sync::Mutex<VecDeque<Instant>>,
+    stamps: tokio::sync::Mutex<VecDeque<tokio::time::Instant>>,
 }
 
 impl RateLimiter {
@@ -21,7 +21,7 @@ impl RateLimiter {
         loop {
             let wait = {
                 let mut s = self.stamps.lock().await;
-                let now = Instant::now();
+                let now = tokio::time::Instant::now();
                 while s.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) {
                     s.pop_front();
                 }
@@ -64,10 +64,10 @@ impl<V: Clone> TtlCache<V> {
         if m.len() >= self.max_entries {
             let now = Instant::now();
             m.retain(|_, (exp, _)| *exp > now);
-            if m.len() >= self.max_entries {
-                if let Some(k) = m.keys().next().cloned() {
-                    m.remove(&k);
-                }
+            if m.len() >= self.max_entries
+                && let Some(k) = m.keys().next().cloned()
+            {
+                m.remove(&k);
             }
         }
         m.insert(key.into(), (Instant::now() + ttl, v));
