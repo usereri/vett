@@ -50,7 +50,7 @@ pub fn proof(leaves: &[Hash], index: usize) -> Vec<Hash> {
     let mut level = leaves.to_vec();
     let mut i = index;
     while level.len() > 1 {
-        let sibling = if i % 2 == 0 { i + 1 } else { i - 1 };
+        let sibling = if i.is_multiple_of(2) { i + 1 } else { i - 1 };
         if sibling < level.len() {
             out.push(level[sibling]);
         }

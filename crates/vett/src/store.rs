@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use vett_core::engine::Vetting;
+use vett_core::engine::{Action, Preset, Vetting};
 
 #[derive(Clone)]
 pub struct Store {
@@ -37,6 +37,25 @@ pub struct Counts {
     pub buy: i64,
     pub watch: i64,
     pub skip: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatPrefs {
+    pub chat_id: i64,
+    pub preset: Preset,
+    /// "buy" (buy alerts only) or "watch" (buy + watch).
+    pub min_action: String,
+    pub active: bool,
+}
+
+impl ChatPrefs {
+    pub fn wants(&self, action: Action) -> bool {
+        match action {
+            Action::Buy => true,
+            Action::Watch => self.min_action == "watch",
+            Action::Skip => false,
+        }
+    }
 }
 
 pub fn now() -> i64 {
@@ -174,6 +193,56 @@ impl Store {
     }
 }
 
+impl Store {
+    fn chat_from_row(r: &sqlx::sqlite::SqliteRow) -> ChatPrefs {
+        ChatPrefs {
+            chat_id: r.get("chat_id"),
+            preset: r.get::<String, _>("preset").parse().unwrap_or(Preset::Balanced),
+            min_action: r.get("min_action"),
+            active: r.get::<i64, _>("active") == 1,
+        }
+    }
+
+    /// Subscribes a chat (or re-activates it) and returns its prefs.
+    pub async fn subscribe_chat(&self, chat_id: i64) -> Result<ChatPrefs> {
+        sqlx::query("INSERT INTO chats (chat_id, created_at) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET active = 1")
+            .bind(chat_id)
+            .bind(now())
+            .execute(&self.pool)
+            .await?;
+        self.chat(chat_id).await.map(|c| c.expect("just inserted"))
+    }
+
+    pub async fn chat(&self, chat_id: i64) -> Result<Option<ChatPrefs>> {
+        let r = sqlx::query("SELECT chat_id, preset, min_action, active FROM chats WHERE chat_id = ?")
+            .bind(chat_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.as_ref().map(Self::chat_from_row))
+    }
+
+    pub async fn set_chat_preset(&self, chat_id: i64, preset: Preset) -> Result<()> {
+        let name = serde_json::to_value(preset)?.as_str().unwrap_or("balanced").to_string();
+        sqlx::query("UPDATE chats SET preset = ? WHERE chat_id = ?").bind(name).bind(chat_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn set_chat_min_action(&self, chat_id: i64, min_action: &str) -> Result<()> {
+        sqlx::query("UPDATE chats SET min_action = ? WHERE chat_id = ?").bind(min_action).bind(chat_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn unsubscribe_chat(&self, chat_id: i64) -> Result<()> {
+        sqlx::query("UPDATE chats SET active = 0 WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn active_chats(&self) -> Result<Vec<ChatPrefs>> {
+        let rows = sqlx::query("SELECT chat_id, preset, min_action, active FROM chats WHERE active = 1").fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(Self::chat_from_row).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +273,23 @@ mod tests {
         assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
         s.mark_error("M", "boom", -10, 2).await.unwrap();
         assert!(s.due_tokens(10).await.unwrap().is_empty(), "gives up after max attempts");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn chat_prefs() {
+        let dir = std::env::temp_dir().join(format!("vett-chat-{}", std::process::id()));
+        let s = Store::open(dir.join("c.db").to_str().unwrap()).await.unwrap();
+        let c = s.subscribe_chat(42).await.unwrap();
+        assert_eq!((c.preset, c.min_action.as_str(), c.active), (Preset::Balanced, "buy", true));
+        assert!(c.wants(Action::Buy) && !c.wants(Action::Watch));
+        s.set_chat_preset(42, Preset::Strict).await.unwrap();
+        s.set_chat_min_action(42, "watch").await.unwrap();
+        let c = s.chat(42).await.unwrap().unwrap();
+        assert_eq!(c.preset, Preset::Strict);
+        assert!(c.wants(Action::Watch));
+        s.unsubscribe_chat(42).await.unwrap();
+        assert!(s.active_chats().await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

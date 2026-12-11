@@ -17,9 +17,10 @@ use std::time::Duration;
 use anyhow::Result;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
-use vett_core::engine::{Action, Engine, Rules, VetOpts, Vetting};
+use vett_core::engine::{Action, Engine, Preset, Rules, VetOpts, Vetting, judge};
 use vett_core::facts::links;
 
+use crate::bot::Notifier;
 use crate::registry::Registry;
 use crate::store::{SeenToken, Store, now};
 use crate::ws::{NewTokenEvent, run_new_tokens};
@@ -42,6 +43,8 @@ pub struct Scout {
     /// Commits verdict batches to vett_registry every `commit_every` when set.
     pub registry: Option<Registry>,
     pub commit_every: Duration,
+    /// Pushes alerts to Telegram chats when set.
+    pub notifier: Option<Notifier>,
 }
 
 impl Scout {
@@ -148,14 +151,21 @@ impl Scout {
         };
         futures_util::stream::iter(due)
             .for_each_concurrent(self.cfg.concurrency, |t| async move {
-                let res = self.engine.vet(&t.mint, t.pool_address.as_deref(), &self.cfg.rules, VetOpts { early_exit: true }).await;
+                // Screen with the loosest preset when chats may use any preset, so each chat's
+                // verdict can be judged from the same evidence without extra API calls.
+                let screen = if self.notifier.is_some() { Rules::preset(Preset::Degen) } else { self.cfg.rules.clone() };
+                let res = self.engine.gather(&t.mint, t.pool_address.as_deref(), &screen, VetOpts { early_exit: true }).await;
                 match res {
-                    Ok(v) => {
+                    Ok((ev, stage)) => {
+                        let v = judge(&ev, stage, &self.cfg.rules);
                         if let Err(e) = self.store.insert_verdict(&v).await {
                             tracing::warn!(error = %e, "insert verdict");
                         }
                         let _ = self.store.mark_vetted(&t.mint).await;
                         print_alert(&v, &t.source);
+                        if let Some(n) = &self.notifier {
+                            n.notify(&ev, stage).await;
+                        }
                     }
                     Err(e) => {
                         // Usually CoinGecko hasn't indexed the token yet: retry in 5 minutes, 3 times.

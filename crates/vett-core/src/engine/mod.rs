@@ -78,7 +78,22 @@ impl Engine {
         Self { cg, rpc, jev }
     }
 
+    /// Gathers evidence once and judges it with `rules`.
     pub async fn vet(&self, mint: &str, pool: Option<&str>, rules: &Rules, opts: VetOpts) -> Result<Vetting, EngineError> {
+        let (ev, stage) = self.gather(mint, pool, rules, opts).await?;
+        Ok(judge(&ev, stage, rules))
+    }
+
+    /// Collects evidence. With `early_exit`, stops after the cheap screen when `screen_rules`
+    /// already hard-fail the token. Screen with the loosest rules you'll judge with, then call
+    /// [`judge`] once per rule set: judging is pure and makes no API calls.
+    pub async fn gather(
+        &self,
+        mint: &str,
+        pool: Option<&str>,
+        screen_rules: &Rules,
+        opts: VetOpts,
+    ) -> Result<(Evidence, Stage), EngineError> {
         let mut ev = Evidence::new(mint.trim());
         ev.load_info(&self.cg).await;
         // A graduated launchpad token trades in its destination pool; the launchpad pool is drained
@@ -102,33 +117,34 @@ impl Engine {
         if ev.info.is_none() && ev.pool.is_none() {
             return Err(EngineError::NoData { mint: mint.into(), details: ev.errors.join("; ") });
         }
-
-        let mut stage = Stage::Full;
-        if opts.early_exit && checks::run_checks(&ev, rules).iter().any(|c| c.hard) {
-            stage = Stage::Screened;
-        } else {
-            ev.load_deep(&self.cg, &self.rpc, self.jev.as_deref()).await;
+        if opts.early_exit && checks::run_checks(&ev, screen_rules).iter().any(|c| c.hard) {
+            return Ok((ev, Stage::Screened));
         }
+        ev.load_deep(&self.cg, &self.rpc, self.jev.as_deref()).await;
+        Ok((ev, Stage::Full))
+    }
+}
 
-        let checks = checks::run_checks(&ev, rules);
-        let score = checks::score(&checks);
-        let decision = decide::decide(&checks, score, ev.judgments.as_ref(), rules);
-        Ok(Vetting {
-            mint: ev.mint.clone(),
-            symbol: ev.symbol().map(str::to_string).or_else(|| ev.onchain.as_ref().and_then(|m| m.metadata.symbol.clone())),
-            name: ev.info.as_ref().and_then(|i| i.name.clone()).or_else(|| ev.onchain.as_ref().and_then(|m| m.metadata.name.clone())),
-            pool_address: ev.pool_address.clone(),
-            dex: ev.dex.clone(),
-            stage,
-            score,
-            decision,
-            checks,
-            judgments: ev.judgments.clone(),
-            trade_stats: ev.trade_stats.clone(),
-            facts: ev.facts,
-            errors: ev.errors,
-            preset: rules.preset,
-            vetted_at: now_iso(),
-        })
+/// Judges gathered evidence with `rules`: checks, score, decision. Pure (no I/O).
+pub fn judge(ev: &Evidence, stage: Stage, rules: &Rules) -> Vetting {
+    let checks = checks::run_checks(ev, rules);
+    let score = checks::score(&checks);
+    let decision = decide::decide(&checks, score, ev.judgments.as_ref(), rules);
+    Vetting {
+        mint: ev.mint.clone(),
+        symbol: ev.symbol().map(str::to_string).or_else(|| ev.onchain.as_ref().and_then(|m| m.metadata.symbol.clone())),
+        name: ev.info.as_ref().and_then(|i| i.name.clone()).or_else(|| ev.onchain.as_ref().and_then(|m| m.metadata.name.clone())),
+        pool_address: ev.pool_address.clone(),
+        dex: ev.dex.clone(),
+        stage,
+        score,
+        decision,
+        checks,
+        judgments: ev.judgments.clone(),
+        trade_stats: ev.trade_stats.clone(),
+        facts: ev.facts.clone(),
+        errors: ev.errors.clone(),
+        preset: rules.preset,
+        vetted_at: now_iso(),
     }
 }

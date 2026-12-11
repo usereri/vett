@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::coingecko::types::MegafilterParams;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     Degen,

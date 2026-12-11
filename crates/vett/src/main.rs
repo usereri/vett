@@ -1,5 +1,6 @@
 //! `vett` command-line entry point.
 
+mod bot;
 mod registry;
 mod render;
 mod scout;
@@ -113,9 +114,33 @@ async fn main() -> Result<()> {
             if let Some(m) = min_age {
                 rules.min_age_minutes = m;
             }
+            let engine = engine_from_env()?;
+            let store = store::Store::open(&db).await?;
+            let registry_on = std::env::var("VETT_REGISTRY_COMMIT").as_deref() != Ok("0");
+            let load_registry = || {
+                if registry_on {
+                    registry::Registry::from_env().map_err(|e| tracing::warn!(error = %e, "registry disabled")).ok()
+                } else {
+                    None
+                }
+            };
+
+            // Telegram bot (optional): alerts + commands in the same process.
+            let notifier = match bot::bot_from_env() {
+                Some(tg) => {
+                    let ctx = Arc::new(bot::BotCtx { engine: engine.clone(), store: store.clone(), registry: load_registry() });
+                    tokio::spawn(bot::run(tg.clone(), ctx));
+                    println!("Telegram bot running.");
+                    Some(bot::Notifier { bot: tg, store: store.clone() })
+                }
+                None => {
+                    println!("TELEGRAM_BOT_TOKEN not set: alerts print here only.");
+                    None
+                }
+            };
             let scout = scout::Scout {
-                engine: engine_from_env()?,
-                store: store::Store::open(&db).await?,
+                engine,
+                store,
                 cfg: scout::ScoutConfig {
                     rules,
                     include_launchpad_new: launchpad_new,
@@ -123,12 +148,9 @@ async fn main() -> Result<()> {
                     concurrency: 2,
                     run_for: seconds.map(std::time::Duration::from_secs),
                 },
-                registry: if std::env::var("VETT_REGISTRY_COMMIT").as_deref() == Ok("0") {
-                    None
-                } else {
-                    registry::Registry::from_env().map_err(|e| tracing::warn!(error = %e, "registry commits disabled")).ok()
-                },
+                registry: load_registry(),
                 commit_every: std::time::Duration::from_secs(600),
+                notifier,
             };
             scout.run().await?;
         }
