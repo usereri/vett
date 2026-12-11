@@ -1,0 +1,18 @@
+//! Vett core library.
+//!
+//! - [`facts`]: every figure Vett shows is a [`facts::Fact`] linked to its source.
+//! - [`coingecko`]: rate-limited CoinGecko / GeckoTerminal client.
+//! - [`solana`]: JSON-RPC client, SPL / Token-2022 mint parsing, metadata.
+//! - [`jupiter`]: swap quotes and transactions.
+//! - [`autopilot`]: price guard (more to come: wallets, exits).
+//! - [`jev`]: typed decision model client.
+
+pub mod autopilot;
+pub mod coingecko;
+pub mod facts;
+pub mod jev;
+pub mod jupiter;
+pub mod solana;
+pub mod util;
+
+pub use facts::{Fact, FactSet, Source, SourceKind, Unit};
