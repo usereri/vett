@@ -81,7 +81,24 @@ impl Engine {
     pub async fn vet(&self, mint: &str, pool: Option<&str>, rules: &Rules, opts: VetOpts) -> Result<Vetting, EngineError> {
         let mut ev = Evidence::new(mint.trim());
         ev.load_info(&self.cg).await;
+        // A graduated launchpad token trades in its destination pool; the launchpad pool is drained
+        // by the migration (which would otherwise look like a liquidity pull).
+        let migrated = ev
+            .info
+            .as_ref()
+            .and_then(|i| i.launchpad_details.as_ref())
+            .filter(|l| l.completed)
+            .and_then(|l| l.migrated_destination_pool_address.clone());
+        let pool = match (&migrated, pool) {
+            (Some(dest), Some(given)) if dest != given => Some(dest.as_str()),
+            (Some(dest), None) => Some(dest.as_str()),
+            _ => pool,
+        };
         ev.load_pool(&self.cg, pool).await;
+        if ev.pool.is_none() && pool.is_some() {
+            // The given/destination pool may not be indexed yet: fall back to the token's deepest pool.
+            ev.load_pool(&self.cg, None).await;
+        }
         if ev.info.is_none() && ev.pool.is_none() {
             return Err(EngineError::NoData { mint: mint.into(), details: ev.errors.join("; ") });
         }

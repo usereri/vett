@@ -51,7 +51,7 @@ struct TokenAmount {
     amount: String,
 }
 
-fn is_program_owned(owner: &str) -> bool {
+pub fn is_program_owned(owner: &str) -> bool {
     Pubkey::from_str(owner).map(|p| !p.is_on_curve()).unwrap_or(false)
 }
 

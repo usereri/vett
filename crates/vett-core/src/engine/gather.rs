@@ -293,7 +293,8 @@ impl Evidence {
         let src = Source::new(SourceKind::Rpc, "Solana largest token accounts", format!("https://solscan.io/token/{mint}#holders"))
             .endpoint("getTokenLargestAccounts + getMultipleAccounts");
         let need_top10 = self.top10_source != Some("top holders, pool vaults excluded");
-        let dev = self.developer().map(str::to_string);
+        // A program account (off-curve) listed as "developer" holds liquidity, not a person's tokens.
+        let dev = self.developer().filter(|d| !holders::is_program_owned(d)).map(str::to_string);
 
         let conc_f = async { if need_top10 { Some(holders::concentration(rpc, &mint, supply).await) } else { None } };
         let dev_f = async {

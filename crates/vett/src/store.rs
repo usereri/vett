@@ -1,0 +1,209 @@
+//! SQLite store (sqlx). Schema lives in `migrations/` and is applied on open.
+
+use anyhow::{Context, Result};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{Row, SqlitePool};
+use vett_core::engine::Vetting;
+
+#[derive(Clone)]
+pub struct Store {
+    pub pool: SqlitePool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SeenToken {
+    pub mint: String,
+    pub symbol: Option<String>,
+    pub name: Option<String>,
+    pub source: &'static str,
+    pub pool_address: Option<String>,
+    pub pool_created: Option<i64>,
+    pub due_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DueToken {
+    pub mint: String,
+    pub symbol: Option<String>,
+    pub source: String,
+    pub pool_address: Option<String>,
+    pub attempts: i64,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Counts {
+    pub seen: i64,
+    pub pending: i64,
+    pub buy: i64,
+    pub watch: i64,
+    pub skip: i64,
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Store {
+    pub async fn open(path: &str) -> Result<Self> {
+        if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let opts = SqliteConnectOptions::new().filename(path).create_if_missing(true).journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await.with_context(|| format!("opening {path}"))?;
+        sqlx::migrate!("./migrations").run(&pool).await.context("running migrations")?;
+        Ok(Self { pool })
+    }
+
+    /// Records a token. Returns true only for a new token; a repeat sighting just fills a missing pool.
+    pub async fn upsert_token(&self, t: &SeenToken) -> Result<bool> {
+        let r = sqlx::query(
+            "INSERT OR IGNORE INTO tokens (mint, symbol, name, source, pool_address, pool_created, first_seen, due_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&t.mint)
+        .bind(&t.symbol)
+        .bind(&t.name)
+        .bind(t.source)
+        .bind(&t.pool_address)
+        .bind(t.pool_created)
+        .bind(now())
+        .bind(t.due_at)
+        .execute(&self.pool)
+        .await?;
+        if r.rows_affected() > 0 {
+            return Ok(true);
+        }
+        sqlx::query("UPDATE tokens SET pool_address = COALESCE(pool_address, ?), symbol = COALESCE(symbol, ?) WHERE mint = ? AND status = 'pending'")
+            .bind(&t.pool_address)
+            .bind(&t.symbol)
+            .bind(&t.mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(false)
+    }
+
+    pub async fn due_tokens(&self, limit: i64) -> Result<Vec<DueToken>> {
+        let rows = sqlx::query(
+            "SELECT mint, symbol, source, pool_address, attempts FROM tokens WHERE status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT ?",
+        )
+        .bind(now())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DueToken {
+                mint: r.get("mint"),
+                symbol: r.get("symbol"),
+                source: r.get("source"),
+                pool_address: r.get("pool_address"),
+                attempts: r.get("attempts"),
+            })
+            .collect())
+    }
+
+    pub async fn mark_vetted(&self, mint: &str) -> Result<()> {
+        sqlx::query("UPDATE tokens SET status = 'vetted', last_error = NULL WHERE mint = ?").bind(mint).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Retries later (after `retry_in` seconds) until `max_attempts`, then gives up.
+    pub async fn mark_error(&self, mint: &str, error: &str, retry_in: i64, max_attempts: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE tokens SET attempts = attempts + 1, last_error = ?,
+               due_at = ? , status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
+             WHERE mint = ?",
+        )
+        .bind(error)
+        .bind(now() + retry_in)
+        .bind(max_attempts)
+        .bind(mint)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn insert_verdict(&self, v: &Vetting) -> Result<i64> {
+        let reserve = v.facts.value::<Option<f64>>("pool.reserve_usd").flatten();
+        let price = v.facts.value::<Option<f64>>("pool.price_usd").flatten();
+        let vetted_at = chrono::DateTime::parse_from_rfc3339(&v.vetted_at).map(|t| t.timestamp()).unwrap_or_else(|_| now());
+        let r = sqlx::query(
+            "INSERT INTO verdicts (mint, symbol, name, pool_address, dex, vetted_at, stage, action, decision_row, score, preset,
+               reserve_usd, price_usd, reasons_json, checks_json, facts_json, judgments_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&v.mint)
+        .bind(&v.symbol)
+        .bind(&v.name)
+        .bind(&v.pool_address)
+        .bind(&v.dex)
+        .bind(vetted_at)
+        .bind(serde_json::to_value(v.stage)?.as_str().unwrap_or_default().to_string())
+        .bind(v.decision.action.as_str())
+        .bind(v.decision.row as i64)
+        .bind(v.score as i64)
+        .bind(serde_json::to_value(v.preset)?.as_str().unwrap_or_default().to_string())
+        .bind(reserve)
+        .bind(price)
+        .bind(serde_json::to_string(&v.decision.reasons)?)
+        .bind(serde_json::to_string(&v.checks)?)
+        .bind(serde_json::to_string(&v.facts)?)
+        .bind(v.judgments.as_ref().map(serde_json::to_string).transpose()?)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.last_insert_rowid())
+    }
+
+    pub async fn counts_since(&self, since: i64) -> Result<Counts> {
+        let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tokens WHERE first_seen >= ?").bind(since).fetch_one(&self.pool).await?;
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tokens WHERE status = 'pending'").fetch_one(&self.pool).await?;
+        let rows = sqlx::query("SELECT action, COUNT(*) AS n FROM verdicts WHERE vetted_at >= ? GROUP BY action")
+            .bind(since)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut c = Counts { seen, pending, ..Default::default() };
+        for r in rows {
+            let n: i64 = r.get("n");
+            match r.get::<String, _>("action").as_str() {
+                "buy" => c.buy = n,
+                "watch" => c.watch = n,
+                _ => c.skip = n,
+            }
+        }
+        Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn token_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("vett-test-{}", std::process::id()));
+        let path = dir.join("t.db");
+        let s = Store::open(path.to_str().unwrap()).await.unwrap();
+        let t = SeenToken {
+            mint: "M".into(),
+            symbol: Some("S".into()),
+            name: None,
+            source: "manual",
+            pool_address: None,
+            pool_created: None,
+            due_at: now() - 1,
+        };
+        assert!(s.upsert_token(&t).await.unwrap());
+        // A second sighting fills the pool but doesn't reset anything.
+        let t2 = SeenToken { pool_address: Some("P".into()), source: "megafilter", ..t.clone() };
+        s.upsert_token(&t2).await.unwrap();
+        let due = s.due_tokens(10).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].pool_address.as_deref(), Some("P"));
+        assert_eq!(due[0].source, "manual");
+        s.mark_error("M", "boom", -10, 2).await.unwrap();
+        assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
+        s.mark_error("M", "boom", -10, 2).await.unwrap();
+        assert!(s.due_tokens(10).await.unwrap().is_empty(), "gives up after max attempts");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

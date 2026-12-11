@@ -1,0 +1,199 @@
+//! The scout: three intake paths feed one queue, a worker vets what's due.
+//!
+//! - WebSocket `OnchainNewToken`: launchpad graduations and new DEX tokens, the moment
+//!   they appear. Each waits in the queue until it's `min_age_minutes` old, so there's
+//!   real trading to judge.
+//! - Megafilter poll (every 60 s): pools that already meet the user's rules server-side.
+//! - Worker (every 5 s): vets due tokens (stage-1 screen first, so drops are cheap),
+//!   stores the verdict, prints an alert line.
+//!
+//! `launchpad_new` (every bonding-curve launch, tens of thousands a day) is off by default:
+//! screening them all would burn the API budget on tokens that mostly never trade.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use anyhow::Result;
+use futures_util::StreamExt;
+use tokio::sync::mpsc;
+use vett_core::engine::{Action, Engine, Rules, VetOpts, Vetting};
+use vett_core::facts::links;
+
+use crate::store::{SeenToken, Store, now};
+use crate::ws::{NewTokenEvent, run_new_tokens};
+
+pub const NETWORK: &str = "solana";
+
+pub struct ScoutConfig {
+    pub rules: Rules,
+    pub include_launchpad_new: bool,
+    pub poll_every: Duration,
+    pub concurrency: usize,
+    /// Stop after this long (None = run until Ctrl-C).
+    pub run_for: Option<Duration>,
+}
+
+pub struct Scout {
+    pub engine: Engine,
+    pub store: Store,
+    pub cfg: ScoutConfig,
+}
+
+impl Scout {
+    pub async fn run(self) -> Result<()> {
+        let me = Arc::new(self);
+        let (tx, mut rx) = mpsc::channel::<NewTokenEvent>(1024);
+
+        if let Some(key) = std::env::var("COINGECKO_API_KEY").ok().filter(|k| !k.trim().is_empty() && me.engine.cg.has_analyst()) {
+            let mut types = vec!["launchpad_graduated".to_string(), "dex_new".to_string()];
+            if me.cfg.include_launchpad_new {
+                types.push("launchpad_new".into());
+            }
+            tokio::spawn(run_new_tokens(key.trim().to_string(), NETWORK.into(), types, tx));
+        } else {
+            tracing::warn!("no Analyst key: new-token WebSocket disabled, megafilter only");
+            drop(tx);
+        }
+
+        let mut poll = tokio::time::interval(me.cfg.poll_every);
+        let mut work = tokio::time::interval(Duration::from_secs(5));
+        let mut report = tokio::time::interval(Duration::from_secs(600));
+        report.tick().await;
+        let started = now();
+        let deadline = me.cfg.run_for.map(|d| tokio::time::Instant::now() + d);
+
+        println!(
+            "Vett scout: {:?} preset, min age {} min, Ctrl-C to stop. Data: CoinGecko / GeckoTerminal.",
+            me.cfg.rules.preset, me.cfg.rules.min_age_minutes
+        );
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = async { match deadline { Some(d) => tokio::time::sleep_until(d).await, None => std::future::pending().await } } => break,
+                Some(ev) = rx.recv() => me.on_new_token(ev).await,
+                _ = poll.tick() => {
+                    if let Err(e) = me.poll_megafilter().await { tracing::warn!(error = %e, "megafilter poll failed"); }
+                }
+                _ = work.tick() => me.work().await,
+                _ = report.tick() => me.print_report(started).await,
+            }
+        }
+        me.print_report(started).await;
+        Ok(())
+    }
+
+    async fn on_new_token(&self, ev: NewTokenEvent) {
+        if ev.network != NETWORK {
+            return;
+        }
+        let source = match ev.event_type.as_str() {
+            "launchpad_graduated" => "ws_graduated",
+            "dex_new" => "ws_dex_new",
+            _ => "ws_launchpad_new",
+        };
+        let t = SeenToken {
+            mint: ev.token.clone(),
+            symbol: ev.symbol.clone(),
+            name: ev.name.clone(),
+            source,
+            pool_address: ev.pool.clone(),
+            pool_created: Some(ev.timestamp),
+            due_at: ev.timestamp + self.cfg.rules.min_age_minutes as i64 * 60,
+        };
+        match self.store.upsert_token(&t).await {
+            Ok(true) => tracing::info!(mint = %ev.token, symbol = ?ev.symbol, %source, "queued"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "store"),
+        }
+    }
+
+    async fn poll_megafilter(&self) -> Result<()> {
+        let r = self.engine.cg.pools_megafilter(&self.cfg.rules.to_megafilter(NETWORK)).await?;
+        let min_age = self.cfg.rules.min_age_minutes as i64 * 60;
+        let mut queued = 0;
+        for p in &r.body.data {
+            let Some(mint) = p.rel_address("base_token") else { continue };
+            let created =
+                p.attributes.pool_created_at.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp());
+            let t = SeenToken {
+                mint: mint.to_string(),
+                symbol: p.attributes.name.split(" / ").next().map(str::to_string),
+                name: None,
+                source: "megafilter",
+                pool_address: Some(p.attributes.address.clone()),
+                pool_created: created,
+                due_at: created.map(|c| (c + min_age).max(now())).unwrap_or_else(now),
+            };
+            if self.store.upsert_token(&t).await? {
+                queued += 1;
+            }
+        }
+        tracing::info!(returned = r.body.data.len(), queued, "megafilter poll");
+        Ok(())
+    }
+
+    async fn work(&self) {
+        let due = match self.store.due_tokens(self.cfg.concurrency as i64 * 2).await {
+            Ok(d) => d,
+            Err(e) => return tracing::warn!(error = %e, "due tokens"),
+        };
+        futures_util::stream::iter(due)
+            .for_each_concurrent(self.cfg.concurrency, |t| async move {
+                let res = self.engine.vet(&t.mint, t.pool_address.as_deref(), &self.cfg.rules, VetOpts { early_exit: true }).await;
+                match res {
+                    Ok(v) => {
+                        if let Err(e) = self.store.insert_verdict(&v).await {
+                            tracing::warn!(error = %e, "insert verdict");
+                        }
+                        let _ = self.store.mark_vetted(&t.mint).await;
+                        print_alert(&v, &t.source);
+                    }
+                    Err(e) => {
+                        // Usually CoinGecko hasn't indexed the token yet: retry in 5 minutes, 3 times.
+                        tracing::debug!(mint = %t.mint, symbol = ?t.symbol, attempt = t.attempts + 1, error = %e, "vet failed");
+                        let _ = self.store.mark_error(&t.mint, &e.to_string(), 300, 3).await;
+                    }
+                }
+            })
+            .await;
+    }
+
+    async fn print_report(&self, since: i64) {
+        let cg = &self.engine.cg.stats;
+        if let Ok(c) = self.store.counts_since(since).await {
+            println!(
+                "-- since start: {} seen, {} pending | buy {} · watch {} · skip {} | CoinGecko calls {} (cache hits {}, errors {})",
+                c.seen,
+                c.pending,
+                c.buy,
+                c.watch,
+                c.skip,
+                cg.calls.load(Ordering::Relaxed),
+                cg.cache_hits.load(Ordering::Relaxed),
+                cg.errors.load(Ordering::Relaxed)
+            );
+        }
+    }
+}
+
+fn print_alert(v: &Vetting, source: &str) {
+    let tag = match v.decision.action {
+        Action::Buy => "BUY  ",
+        Action::Watch => "WATCH",
+        Action::Skip => "skip ",
+    };
+    let liq = v.facts.value::<Option<f64>>("pool.reserve_usd").flatten().map(|r| format!("${:.0}k", r / 1000.0)).unwrap_or("?".into());
+    let top10 = v.facts.value::<f64>("holders.top10_pct").map(|p| format!("{p:.0}%")).unwrap_or("?".into());
+    let reason = v.decision.reasons.first().cloned().unwrap_or_default();
+    let link = v.pool_address.as_deref().map(|p| links::gt_pool(NETWORK, p)).unwrap_or_else(|| links::gt_token(NETWORK, &v.mint));
+    println!(
+        "[{tag}] {:<12} score {:>3}  liq {:<7} top10 {:<4} {:<11} | {}  {link}",
+        v.symbol.as_deref().unwrap_or("?").chars().take(12).collect::<String>(),
+        v.score,
+        liq,
+        top10,
+        source,
+        reason.chars().take(90).collect::<String>()
+    );
+}
