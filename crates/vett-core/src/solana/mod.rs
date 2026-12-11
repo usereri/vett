@@ -1,5 +1,6 @@
 //! Solana: JSON-RPC client, SPL / Token-2022 mint parsing, token metadata, onchain inspection.
 
+pub mod holders;
 pub mod inspect;
 pub mod metadata;
 pub mod mint;

@@ -3,6 +3,7 @@
 //! - [`facts`]: every figure Vett shows is a [`facts::Fact`] linked to its source.
 //! - [`coingecko`]: rate-limited CoinGecko / GeckoTerminal client.
 //! - [`solana`]: JSON-RPC client, SPL / Token-2022 mint parsing, metadata.
+//! - [`engine`]: vetting engine: evidence, checks, score, decision truth table.
 //! - [`jupiter`]: swap quotes and transactions.
 //! - [`autopilot`]: price guard (more to come: wallets, exits).
 //! - [`jev`]: typed decision model client (Jev via OpenRouter or TypeSafe).
@@ -11,6 +12,7 @@
 
 pub mod autopilot;
 pub mod coingecko;
+pub mod engine;
 pub mod facts;
 pub mod jev;
 pub mod judgments;

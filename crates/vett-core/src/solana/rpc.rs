@@ -107,7 +107,7 @@ impl SolanaRpc {
             let status = res.status();
             if status.as_u16() == 429 || status.is_server_error() {
                 last = format!("HTTP {status}");
-                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                 continue;
             }
             let v: Value = match res.json().await {
@@ -164,7 +164,8 @@ impl SolanaRpc {
         struct Resp {
             value: Vec<LargestAccount>,
         }
-        let opts = CallOpts { max_attempts: Some(self.endpoints.len()), timeout: Duration::from_secs(6), ..CallOpts::default() };
+        // Heavy method: free tiers throttle it, so allow a second pass with longer backoff.
+        let opts = CallOpts { max_attempts: Some(self.endpoints.len() * 2), timeout: Duration::from_secs(8), ..CallOpts::default() };
         let r: Resp = self.call("getTokenLargestAccounts", json!([mint, { "commitment": "confirmed" }]), opts).await?;
         Ok(r.value)
     }

@@ -1,11 +1,16 @@
 //! `vett` command-line entry point.
 
+mod render;
 mod spike;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use vett_core::FactSet;
-use vett_core::solana::{SolanaRpc, inspect_mint};
+use std::sync::Arc;
+
+use vett_core::coingecko::CoinGecko;
+use vett_core::engine::{Engine, Preset, Rules, VetOpts};
+use vett_core::jev::Jev;
+use vett_core::solana::SolanaRpc;
 
 #[derive(Parser)]
 #[command(name = "vett", version, about = "New-pool scout, token due diligence and guarded Autopilot on Solana, powered by CoinGecko.")]
@@ -16,10 +21,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Vet one token by mint address (day 1: onchain mint facts only).
+    /// Vet one token by mint address: checks, score, decision, and every fact with its source.
     Check {
         mint: String,
-        /// Print facts as JSON.
+        /// Pool address to judge (default: the token's deepest pool).
+        #[arg(long)]
+        pool: Option<String>,
+        /// Rule preset: degen | balanced | strict.
+        #[arg(long, default_value = "balanced")]
+        preset: Preset,
+        /// Stop after the cheap screen when a hard check fails (what the scout does).
+        #[arg(long)]
+        fast: bool,
+        /// Print the full result as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -38,25 +52,20 @@ async fn main() -> Result<()> {
         .init();
 
     match Cli::parse().cmd {
-        Cmd::Check { mint, json } => {
-            let rpc = SolanaRpc::from_env();
-            let mut facts = FactSet::new();
-            let r = inspect_mint(&rpc, &mint, Some(&mut facts)).await?;
+        Cmd::Check { mint, pool, preset, fast, json } => {
+            let engine = engine_from_env()?;
+            let v = engine.vet(&mint, pool.as_deref(), &Rules::preset(preset), VetOpts { early_exit: fast }).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&facts)?);
+                println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
-                println!(
-                    "{} ({}, {})",
-                    r.metadata.name.as_deref().unwrap_or("?"),
-                    r.metadata.symbol.as_deref().unwrap_or("?"),
-                    r.program.as_str()
-                );
-                for f in facts.all() {
-                    println!("  [{}] {} = {}  <{}>", f.id, f.key, f.value, f.source.url);
-                }
+                render::print_vetting(&v);
             }
         }
         Cmd::Spike { target } => spike::run(target).await?,
     }
     Ok(())
+}
+
+pub fn engine_from_env() -> Result<Engine> {
+    Ok(Engine::new(Arc::new(CoinGecko::from_env()?), Arc::new(SolanaRpc::from_env()), Jev::from_env().map(Arc::new)))
 }

@@ -1,0 +1,373 @@
+//! Checks: pure functions from evidence + rules to results. Each result cites the
+//! facts it used, so every verdict links back to its data. Missing data is
+//! `Unknown`, never a pass or a zero.
+
+use serde::Serialize;
+
+use super::gather::Evidence;
+use super::rules::Rules;
+use crate::judgments::Verdict3;
+use crate::solana::mint::{RiskLevel, extension_risk};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Warn,
+    Fail,
+    Unknown,
+    Info,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckResult {
+    pub id: String,
+    pub label: String,
+    pub status: Status,
+    /// Score points (≤ 0).
+    pub points: i32,
+    /// A failed hard check drops the token whatever else is true.
+    pub hard: bool,
+    pub detail: String,
+    /// Fact ids this result is based on.
+    pub evidence: Vec<String>,
+}
+
+struct Ctx<'a> {
+    ev: &'a Evidence,
+    out: Vec<CheckResult>,
+}
+
+impl Ctx<'_> {
+    fn ids(&self, keys: &[&str]) -> Vec<String> {
+        keys.iter().filter_map(|k| self.ev.facts.get(k).map(|f| f.id.clone())).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(&mut self, id: &str, label: &str, status: Status, points: i32, hard: bool, detail: impl Into<String>, keys: &[&str]) {
+        let evidence = self.ids(keys);
+        self.out.push(CheckResult {
+            id: id.into(),
+            label: label.into(),
+            status,
+            points: if matches!(status, Status::Pass | Status::Unknown | Status::Info) { 0 } else { points },
+            hard: hard && status == Status::Fail,
+            detail: detail.into(),
+            evidence,
+        });
+    }
+}
+
+pub fn run_checks(ev: &Evidence, rules: &Rules) -> Vec<CheckResult> {
+    let mut c = Ctx { ev, out: Vec::new() };
+    authorities(&mut c, rules);
+    extensions(&mut c);
+    liquidity(&mut c, rules);
+    lp_removal(&mut c);
+    holders(&mut c, rules);
+    dev_holding(&mut c, rules);
+    activity(&mut c, rules);
+    sellability(&mut c);
+    wash(&mut c, rules);
+    gt_score(&mut c, rules);
+    nsfw(&mut c, rules);
+    judgments(&mut c);
+    launchpad(&mut c);
+    c.out
+}
+
+/// Score: 100 plus all deductions, clamped to 0..=100.
+pub fn score(checks: &[CheckResult]) -> i32 {
+    (100 + checks.iter().map(|c| c.points).sum::<i32>()).clamp(0, 100)
+}
+
+fn authorities(c: &mut Ctx, rules: &Rules) {
+    for (id, label, key_rpc, key_cg, points, required, what) in [
+        (
+            "mint_authority",
+            "Mint authority",
+            "mint.mint_authority",
+            "cg.mint_authority",
+            -35,
+            rules.require_mint_revoked,
+            "mint new supply",
+        ),
+        (
+            "freeze_authority",
+            "Freeze authority",
+            "mint.freeze_authority",
+            "cg.freeze_authority",
+            -20,
+            rules.require_freeze_revoked,
+            "freeze holder accounts",
+        ),
+    ] {
+        let onchain =
+            c.ev.onchain
+                .as_ref()
+                .map(|m| if id == "mint_authority" { m.state.mint_authority.clone() } else { m.state.freeze_authority.clone() });
+        let cg_flag =
+            c.ev.info.as_ref().and_then(|i| if id == "mint_authority" { i.mint_authority.clone() } else { i.freeze_authority.clone() });
+        match (onchain, cg_flag.as_deref()) {
+            (Some(Some(auth)), cg) => {
+                let note = if cg == Some("no") { " (CoinGecko reports it revoked; the chain says otherwise)" } else { "" };
+                c.push(id, label, Status::Fail, points, required, format!("Live: {auth} can still {what}.{note}"), &[key_rpc]);
+            }
+            (Some(None), _) => c.push(id, label, Status::Pass, 0, false, "Revoked onchain.", &[key_rpc]),
+            (None, Some("yes")) => {
+                c.push(id, label, Status::Fail, points, required, format!("CoinGecko reports a live authority that can {what}."), &[key_cg])
+            }
+            (None, Some("no")) => c.push(id, label, Status::Pass, 0, false, "Revoked (CoinGecko; onchain read unavailable).", &[key_cg]),
+            _ => c.push(id, label, Status::Unknown, 0, false, "Not readable yet.", &[key_cg]),
+        }
+    }
+}
+
+fn extensions(c: &mut Ctx) {
+    let Some(m) = &c.ev.onchain else { return };
+    for e in &m.state.extensions {
+        if let Some(r) = extension_risk(&e.name) {
+            let status = if r.level == RiskLevel::Fail { Status::Fail } else { Status::Warn };
+            c.push(&format!("ext_{}", e.name), &format!("Token-2022: {}", e.name), status, r.points, true, r.detail, &["mint.extensions"]);
+        }
+    }
+}
+
+fn liquidity(c: &mut Ctx, rules: &Rules) {
+    let k = &["pool.reserve_usd"];
+    match c.ev.reserve_usd() {
+        None => c.push("liquidity", "Pool liquidity", Status::Unknown, 0, false, "No liquidity figure for the pool.", k),
+        Some(r) if r < rules.min_liquidity_usd => c.push(
+            "liquidity",
+            "Pool liquidity",
+            Status::Fail,
+            -15,
+            true,
+            format!("${r:.0} is below your ${:.0} minimum.", rules.min_liquidity_usd),
+            k,
+        ),
+        Some(r) if r < rules.min_liquidity_usd * 2.0 => {
+            c.push("liquidity", "Pool liquidity", Status::Warn, -6, false, format!("${r:.0}: thin, a small sell moves the price."), k)
+        }
+        Some(r) => c.push("liquidity", "Pool liquidity", Status::Pass, 0, false, format!("${r:.0}."), k),
+    }
+}
+
+fn lp_removal(c: &mut Ctx) {
+    let k = &["lp.removed_usd", "pool.reserve_usd"];
+    if c.ev.lp_untracked {
+        c.push(
+            "lp_removal",
+            "Liquidity removed",
+            Status::Info,
+            0,
+            false,
+            "CoinGecko doesn't track liquidity events for this DEX; follow-ups compare liquidity snapshots instead.",
+            &[],
+        );
+        return;
+    }
+    let (Some(removed), Some(reserve)) = (c.ev.lp_removed_usd, c.ev.reserve_usd()) else {
+        c.push("lp_removal", "Liquidity removed", Status::Unknown, 0, false, "No liquidity-event data.", k);
+        return;
+    };
+    let share = if removed + reserve > 0.0 { removed / (removed + reserve) } else { 0.0 };
+    let detail = format!("${removed:.0} removed, {:.0}% of peak liquidity.", share * 100.0);
+    match share {
+        s if s > 0.5 => c.push("lp_removal", "Liquidity removed", Status::Fail, -30, true, detail, k),
+        s if s > 0.2 => c.push("lp_removal", "Liquidity removed", Status::Warn, -10, false, detail, k),
+        _ => c.push("lp_removal", "Liquidity removed", Status::Pass, 0, false, detail, k),
+    }
+}
+
+fn holders(c: &mut Ctx, rules: &Rules) {
+    let k = &["holders.top10_pct", "holders.program_owned_pct", "token.top10_pct_incl_pools"];
+    let src = c.ev.top10_source.unwrap_or("");
+    match c.ev.top10_pct {
+        None => c.push("top10", "Top-10 holders", Status::Unknown, 0, false, "Holder data not available yet.", k),
+        Some(p) if p > rules.max_top10_pct => c.push(
+            "top10",
+            "Top-10 holders",
+            Status::Fail,
+            -15,
+            true,
+            format!("{p:.1}% of supply ({src}), above your {:.0}% limit.", rules.max_top10_pct),
+            k,
+        ),
+        Some(p) if p > rules.max_top10_pct * 0.8 => {
+            c.push("top10", "Top-10 holders", Status::Warn, -5, false, format!("{p:.1}% of supply ({src})."), k)
+        }
+        Some(p) => c.push("top10", "Top-10 holders", Status::Pass, 0, false, format!("{p:.1}% of supply ({src})."), k),
+    }
+}
+
+fn dev_holding(c: &mut Ctx, rules: &Rules) {
+    let k: &[&str] = if c.ev.dev_holding_source == Some("onchain") { &["dev.holding_pct_onchain"] } else { &["token.dev_holding_pct"] };
+    let src = c.ev.dev_holding_source.unwrap_or("");
+    match c.ev.dev_holding_pct {
+        None => c.push("dev_holding", "Developer holding", Status::Unknown, 0, false, "Not readable yet.", k),
+        Some(p) if p > rules.max_dev_holding_pct => c.push(
+            "dev_holding",
+            "Developer holding",
+            Status::Fail,
+            -15,
+            true,
+            format!("{p:.1}% of supply ({src}), above your {:.0}% limit.", rules.max_dev_holding_pct),
+            k,
+        ),
+        Some(p) if p > rules.max_dev_holding_pct / 2.0 => {
+            c.push("dev_holding", "Developer holding", Status::Warn, -5, false, format!("{p:.1}% of supply ({src})."), k)
+        }
+        Some(p) => c.push("dev_holding", "Developer holding", Status::Pass, 0, false, format!("{p:.1}% of supply ({src})."), k),
+    }
+}
+
+fn activity(c: &mut Ctx, rules: &Rules) {
+    let k = &["pool.tx_1h"];
+    match c.ev.facts.value::<u64>("pool.tx_1h") {
+        None => c.push("activity", "Trading activity", Status::Unknown, 0, false, "No transaction counts.", k),
+        Some(n) if n < rules.min_tx_1h => c.push(
+            "activity",
+            "Trading activity",
+            Status::Warn,
+            -5,
+            false,
+            format!("{n} trades in the last hour (want {}).", rules.min_tx_1h),
+            k,
+        ),
+        Some(n) => c.push("activity", "Trading activity", Status::Pass, 0, false, format!("{n} trades in the last hour."), k),
+    }
+}
+
+fn sellability(c: &mut Ctx) {
+    let k = &["trades.sell_by_non_dev", "trades.buys", "trades.sells"];
+    match &c.ev.trade_stats {
+        None => c.push("sellable", "Holders can sell", Status::Unknown, 0, false, "No trades fetched.", k),
+        Some(s) if s.sell_by_non_dev => c.push(
+            "sellable",
+            "Holders can sell",
+            Status::Pass,
+            0,
+            false,
+            format!("{} sells by {} wallets in the sample.", s.sells, s.unique_sellers),
+            k,
+        ),
+        Some(s) if s.buys >= 8 => c.push(
+            "sellable",
+            "Holders can sell",
+            Status::Fail,
+            -30,
+            true,
+            format!("{} buys and no sell by anyone but the developer: possible honeypot.", s.buys),
+            k,
+        ),
+        Some(s) => {
+            c.push("sellable", "Holders can sell", Status::Unknown, 0, false, format!("Only {} trades so far, no sells yet.", s.trades), k)
+        }
+    }
+}
+
+/// Only meaningful on young pools: on old pools, bots and aggregators dominate recent trades.
+const WASH_MAX_POOL_AGE_MIN: i64 = 48 * 60;
+
+fn wash(c: &mut Ctx, rules: &Rules) {
+    let k = &["trades.top3_wallet_share_pct", "trades.unique_wallets"];
+    if c.ev.facts.value::<i64>("pool.age_minutes").is_some_and(|a| a > WASH_MAX_POOL_AGE_MIN) {
+        c.push(
+            "wash",
+            "Organic trading",
+            Status::Info,
+            0,
+            false,
+            "Pool is older than 48h; bot and aggregator flow dominates, so wallet concentration isn't judged.",
+            k,
+        );
+        return;
+    }
+    match &c.ev.trade_stats {
+        Some(s) if s.trades >= 10 => {
+            let share = s.top3_wallet_share;
+            let detail = format!("The 3 busiest wallets made {:.0}% of {} recent trades.", share * 100.0, s.trades);
+            if share > rules.max_top3_wallet_trade_share + 0.25 {
+                c.push("wash", "Organic trading", Status::Fail, -20, false, detail, k);
+            } else if share > rules.max_top3_wallet_trade_share {
+                c.push("wash", "Organic trading", Status::Warn, -10, false, detail, k);
+            } else {
+                c.push("wash", "Organic trading", Status::Pass, 0, false, detail, k);
+            }
+        }
+        _ => c.push("wash", "Organic trading", Status::Unknown, 0, false, "Too few trades to judge.", k),
+    }
+}
+
+fn gt_score(c: &mut Ctx, rules: &Rules) {
+    let k = &["token.gt_score"];
+    match c.ev.info.as_ref().and_then(|i| i.gt_score) {
+        None => c.push("gt_score", "GT Score", Status::Unknown, 0, false, "Not scored yet (common for new tokens).", k),
+        Some(s) if s < rules.min_gt_score => {
+            c.push("gt_score", "GT Score", Status::Warn, -5, false, format!("{s:.0} (want {:.0}).", rules.min_gt_score), k)
+        }
+        Some(s) => c.push("gt_score", "GT Score", Status::Pass, 0, false, format!("{s:.0}."), k),
+    }
+}
+
+fn nsfw(c: &mut Ctx, rules: &Rules) {
+    if c.ev.info.as_ref().is_some_and(|i| i.is_nsfw) {
+        let status = if rules.block_nsfw { Status::Fail } else { Status::Info };
+        c.push("nsfw", "NSFW name", status, 0, true, "CoinGecko flags the name or symbol as NSFW.", &["token.is_nsfw"]);
+    }
+}
+
+fn judgments(c: &mut Ctx) {
+    let Some(j) = &c.ev.judgments else {
+        c.push("jev", "Language checks", Status::Unknown, 0, false, "No description or links to judge.", &[]);
+        return;
+    };
+    let rows = [
+        ("scam_language", "Scam-style wording", j.scam_language(), "jev.scam_language", -25, "Promises profits or urges fast buying."),
+        (
+            "impersonation",
+            "Impersonation",
+            j.impersonation(),
+            "jev.impersonation",
+            -25,
+            "Poses as an established brand's or person's official token.",
+        ),
+    ];
+    for (id, label, v, key, pts, yes_detail) in rows {
+        match v {
+            Verdict3::Yes => c.push(id, label, Status::Fail, pts, false, yes_detail, &[key]),
+            Verdict3::Unsettled => c.push(id, label, Status::Warn, -5, false, "Unclear from the text.", &[key]),
+            Verdict3::No => c.push(id, label, Status::Pass, 0, false, "No.", &[key]),
+            Verdict3::Unknown => c.push(id, label, Status::Unknown, 0, false, "Not judged.", &[key]),
+        }
+    }
+    match j.own_project_links() {
+        Verdict3::Yes => c.push(
+            "own_links",
+            "Project's own links",
+            Status::Pass,
+            0,
+            false,
+            "Links point to the project's own pages.",
+            &["jev.own_project_links"],
+        ),
+        Verdict3::No => c.push(
+            "own_links",
+            "Project's own links",
+            Status::Warn,
+            -3,
+            false,
+            "No links of its own (or only someone else's post).",
+            &["jev.own_project_links"],
+        ),
+        _ => c.push("own_links", "Project's own links", Status::Info, 0, false, "Unclear.", &["jev.own_project_links"]),
+    }
+}
+
+fn launchpad(c: &mut Ctx) {
+    if let Some(graduated) = c.ev.facts.value::<bool>("token.launchpad_graduated") {
+        let detail = if graduated { "Graduated from its launchpad to a DEX pool." } else { "Still on its launchpad bonding curve." };
+        c.push("launchpad", "Launchpad", Status::Info, 0, false, detail, &["token.launchpad_graduated"]);
+    }
+}
