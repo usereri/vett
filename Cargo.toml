@@ -22,6 +22,10 @@ reqwest = { version = "0.13", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
+sha2 = "0.10"
+solana-sdk = "5"
+bincode = "1"
+teloxide = { version = "0.17", default-features = false, features = ["macros", "rustls", "ctrlc_handler"] }
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros", "json"] }
 solana-pubkey = { version = "4.4", features = ["curve25519"] }
 thiserror = "2"

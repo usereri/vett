@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use vett_core::engine::{Action, Engine, Rules, VetOpts, Vetting};
 use vett_core::facts::links;
 
+use crate::registry::Registry;
 use crate::store::{SeenToken, Store, now};
 use crate::ws::{NewTokenEvent, run_new_tokens};
 
@@ -38,6 +39,9 @@ pub struct Scout {
     pub engine: Engine,
     pub store: Store,
     pub cfg: ScoutConfig,
+    /// Commits verdict batches to vett_registry every `commit_every` when set.
+    pub registry: Option<Registry>,
+    pub commit_every: Duration,
 }
 
 impl Scout {
@@ -60,6 +64,8 @@ impl Scout {
         let mut work = tokio::time::interval(Duration::from_secs(5));
         let mut report = tokio::time::interval(Duration::from_secs(600));
         report.tick().await;
+        let mut commit = tokio::time::interval(me.commit_every);
+        commit.tick().await;
         let started = now();
         let deadline = me.cfg.run_for.map(|d| tokio::time::Instant::now() + d);
 
@@ -77,8 +83,10 @@ impl Scout {
                 }
                 _ = work.tick() => me.work().await,
                 _ = report.tick() => me.print_report(started).await,
+                _ = commit.tick() => me.commit().await,
             }
         }
+        me.commit().await;
         me.print_report(started).await;
         Ok(())
     }
@@ -157,6 +165,21 @@ impl Scout {
                 }
             })
             .await;
+    }
+
+    async fn commit(&self) {
+        let Some(reg) = &self.registry else { return };
+        match reg.commit_pending(&self.store).await {
+            Ok(Some(c)) => println!(
+                "-- committed {} verdicts to vett_registry batch #{} (root {}…) {}",
+                c.count,
+                c.batch_index,
+                &c.root_hex[..12],
+                reg.explorer_tx(&c.signature)
+            ),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "registry commit failed"),
+        }
     }
 
     async fn print_report(&self, since: i64) {

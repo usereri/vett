@@ -1,5 +1,6 @@
 //! `vett` command-line entry point.
 
+mod registry;
 mod render;
 mod scout;
 mod spike;
@@ -58,11 +59,36 @@ enum Cmd {
         #[arg(long)]
         seconds: Option<u64>,
     },
+    /// The vett_registry program on devnet: init, status, commit pending verdicts.
+    Registry {
+        #[command(subcommand)]
+        action: RegistryCmd,
+        #[arg(long, env = "VETT_DB", default_value = "data/vett.db", global = true)]
+        db: String,
+    },
+    /// Prove a stored verdict against its onchain Merkle root.
+    Verify {
+        verdict_id: i64,
+        #[arg(long, env = "VETT_DB", default_value = "data/vett.db")]
+        db: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Live connectivity checks against external services.
     Spike {
         #[command(subcommand)]
         target: spike::Target,
     },
+}
+
+#[derive(Subcommand)]
+enum RegistryCmd {
+    /// Create the registry account; the agent key becomes its authority.
+    Init,
+    /// Show the onchain registry and the latest batch.
+    Status,
+    /// Commit all uncommitted verdicts as one batch now.
+    Commit,
 }
 
 #[tokio::main]
@@ -97,8 +123,83 @@ async fn main() -> Result<()> {
                     concurrency: 2,
                     run_for: seconds.map(std::time::Duration::from_secs),
                 },
+                registry: if std::env::var("VETT_REGISTRY_COMMIT").as_deref() == Ok("0") {
+                    None
+                } else {
+                    registry::Registry::from_env().map_err(|e| tracing::warn!(error = %e, "registry commits disabled")).ok()
+                },
+                commit_every: std::time::Duration::from_secs(600),
             };
             scout.run().await?;
+        }
+        Cmd::Registry { action, db } => {
+            let reg = registry::Registry::from_env()?;
+            println!("program {} ({}), agent {}", reg.program_id, reg.cluster, solana_sdk::signature::Signer::pubkey(&reg.agent));
+            match action {
+                RegistryCmd::Init => match reg.state().await? {
+                    Some(s) => println!("already initialized: authority {}, {} batches", s.authority, s.batch_count),
+                    None => {
+                        let sig = reg.initialize().await?;
+                        println!("initialized registry {}\n{}", reg.registry_pda(), reg.explorer_tx(&sig));
+                    }
+                },
+                RegistryCmd::Status => match reg.state().await? {
+                    None => println!("not initialized (run `vett registry init`)"),
+                    Some(s) => {
+                        println!(
+                            "registry {}: authority {}, {} batches, {} verdicts",
+                            reg.registry_pda(),
+                            s.authority,
+                            s.batch_count,
+                            s.verdict_count
+                        );
+                        if s.batch_count > 0 {
+                            let last = s.batch_count - 1;
+                            if let Some(b) = reg.batch(last).await? {
+                                println!(
+                                    "latest batch #{last}: {} verdicts, root {}, slot {}\n{}",
+                                    b.count,
+                                    b.root_hex,
+                                    b.slot,
+                                    reg.explorer_account(&reg.batch_pda(last).to_string())
+                                );
+                            }
+                        }
+                    }
+                },
+                RegistryCmd::Commit => {
+                    let store = store::Store::open(&db).await?;
+                    match reg.commit_pending(&store).await? {
+                        None => println!("nothing to commit"),
+                        Some(c) => println!(
+                            "committed batch #{}: {} verdicts, root {}\n{}",
+                            c.batch_index,
+                            c.count,
+                            c.root_hex,
+                            reg.explorer_tx(&c.signature)
+                        ),
+                    }
+                }
+            }
+        }
+        Cmd::Verify { verdict_id, db, json } => {
+            let reg = registry::Registry::from_env()?;
+            let store = store::Store::open(&db).await?;
+            let p = reg.prove(&store, verdict_id).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            } else {
+                println!("verdict #{} {} → {} (score {}) at {}", p.verdict_id, p.mint, p.action, p.score, p.vetted_at);
+                println!("leaf   {}\n       = sha256(0x00 || \"{}\")", p.leaf_hex, p.leaf_bytes);
+                println!("proof  {} step(s): {}", p.proof_hex.len(), p.proof_hex.join(", "));
+                println!("batch  #{} {} (root {})", p.batch_index, p.batch_pda, p.onchain_root_hex);
+                println!(
+                    "result {}{}",
+                    if p.valid { "VALID: matches the onchain root" } else { "INVALID" },
+                    if p.committed_before_outcome_window { ", committed before the +1h outcome" } else { "" }
+                );
+                println!("{}", p.explorer);
+            }
         }
         Cmd::Spike { target } => spike::run(target).await?,
     }
