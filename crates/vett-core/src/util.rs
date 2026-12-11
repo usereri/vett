@@ -36,6 +36,27 @@ impl RateLimiter {
     }
 }
 
+/// Spaces calls at least `interval` apart (e.g. Jupiter free tier: 1 request every 2 s).
+/// Callers queue on the lock, so concurrent calls go out one by one.
+pub struct MinInterval {
+    interval: Duration,
+    next: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl MinInterval {
+    pub fn new(interval: Duration) -> Self {
+        Self { interval, next: tokio::sync::Mutex::new(None) }
+    }
+
+    pub async fn acquire(&self) {
+        let mut next = self.next.lock().await;
+        if let Some(at) = *next {
+            tokio::time::sleep_until(at).await;
+        }
+        *next = Some(tokio::time::Instant::now() + self.interval);
+    }
+}
+
 /// Thread-safe TTL cache with a size cap (expired entries are evicted first).
 pub struct TtlCache<V: Clone> {
     max_entries: usize,
@@ -86,6 +107,16 @@ mod tests {
         l.acquire().await;
         l.acquire().await; // must wait ~60s (time is paused, so this is instant in real time)
         assert!(t0.elapsed() >= Duration::from_secs(59));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn min_interval_spaces_calls() {
+        let g = MinInterval::new(Duration::from_secs(2));
+        let t0 = tokio::time::Instant::now();
+        g.acquire().await;
+        g.acquire().await;
+        g.acquire().await;
+        assert!(t0.elapsed() >= Duration::from_secs(4));
     }
 
     #[test]

@@ -1,6 +1,5 @@
 //! Live connectivity checks. Read-only: nothing here signs or sends a transaction.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result};
@@ -10,8 +9,10 @@ use vett_core::FactSet;
 use vett_core::autopilot::{GuardInput, GuardLimits, check_price_guard};
 use vett_core::coingecko::CoinGecko;
 use vett_core::coingecko::types::{MegafilterParams, num};
-use vett_core::jev::{Jev, Question};
+use vett_core::jev::Jev;
+use vett_core::judgments::{TokenJudgments, TokenProfileState, token_questions};
 use vett_core::jupiter::{Jupiter, SOL_MINT, USDC_MINT};
+use vett_core::llm::Llm;
 use vett_core::solana::{SolanaRpc, inspect_mint};
 
 #[derive(Subcommand)]
@@ -24,8 +25,14 @@ pub enum Target {
         #[arg(long)]
         pubkey: Option<String>,
     },
-    /// One live Jev call with Vett's per-token questions; prints the raw response.
-    Jev,
+    /// Ask Jev Vett's token judgments for a few brand-new Solana tokens (via OpenRouter).
+    Jev {
+        /// How many tokens to judge.
+        #[arg(long, default_value_t = 3)]
+        count: usize,
+    },
+    /// One short grounded note from the text model (OpenRouter).
+    Llm,
     /// Inspect known mints onchain; --save writes raw account fixtures for tests.
     Mint {
         #[arg(long)]
@@ -47,7 +54,8 @@ pub async fn run(t: Target) -> Result<()> {
     match t {
         Target::Coingecko => coingecko().await,
         Target::Jupiter { pubkey } => jupiter(pubkey).await,
-        Target::Jev => jev().await,
+        Target::Jev { count } => jev(count).await,
+        Target::Llm => llm().await,
         Target::Mint { save, targets } => mint(save, targets).await,
     }
 }
@@ -177,62 +185,69 @@ async fn jupiter(pubkey: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn jev() -> Result<()> {
+async fn jev(count: usize) -> Result<()> {
     let Some(jev) = Jev::from_env() else {
-        anyhow::bail!("JEV_API_KEY is not set. Add it to .env (see .env.example).");
+        anyhow::bail!("Set OPENROUTER_API_KEY (or JEV_API_KEY) in .env (see .env.example).");
     };
-    let state = serde_json::json!({
-        "token": "EXAMPLE",
-        "age_minutes": 42,
-        "liquidity_usd": 18400,
-        "top10_holders_pct": 31.5,
-        "mint_authority_revoked": true,
-        "freeze_authority_revoked": true,
-        "risky_token2022_extensions": [],
-        "buys_1h": 214,
-        "sells_1h": 97,
-        "unique_buyers_1h": 160,
-        "repeat_wallet_trade_share_pct": 6,
-        "at_least_one_successful_sell": true,
-        "gt_score": 68,
-        "launchpad_graduated": true,
-        "has_socials": true,
-        "rule_checks_failed": []
-    });
-    let mut q = BTreeMap::new();
-    q.insert(
-        "decision".to_string(),
-        Question::Choice {
-            instructions:
-                "Given this new Solana token's onchain safety and trading data, what should a cautious small-size trading agent do?".into(),
-            criteria: BTreeMap::from([
-                ("buy".into(), "Safety checks pass, demand looks organic and liquidity can absorb a small buy and sell.".into()),
-                ("watch".into(), "No red flags, but demand or liquidity is not yet convincing.".into()),
-                ("skip".into(), "Red flags or signs of manipulation, wash trading or an imminent rug.".into()),
-            ]),
-        },
-    );
-    q.insert(
-        "rug_risk".to_string(),
-        Question::Score {
-            instructions: "How likely is this token to be rugged (liquidity pulled or dumped by insiders) within 24 hours?".into(),
-            criteria: ["very unlikely", "unlikely", "uncertain", "likely", "very likely"].map(String::from).to_vec(),
-        },
-    );
-    q.insert(
-        "organic_demand".to_string(),
-        Question::Noul { instructions: "Do the buyers look organic rather than wash trading or bots?".into() },
-    );
-
-    let d = jev.decide(&state, &q).await?;
-    println!("latency: {} ms", d.latency.as_millis());
-    for (k, a) in &d.answers {
+    let cg = CoinGecko::from_env()?;
+    let pools = cg.new_pools("solana", 1).await?;
+    let questions = token_questions();
+    let mut total_cost = 0.0;
+    let mut judged = 0;
+    println!("model: {}", jev.model());
+    for p in &pools.body.data {
+        if judged >= count {
+            break;
+        }
+        let Some(base) = p.rel_address("base_token") else { continue };
+        let info = cg.token_info("solana", base).await?;
+        let state = TokenProfileState::from_info(&info.body.data.attributes);
+        if state.is_empty() {
+            println!("\n{} ({base}): no description or links, skipped (judgments = unknown)", p.attributes.name);
+            continue;
+        }
+        let d = jev.decide(&state, &questions).await?;
+        let j = TokenJudgments::from_decision(&d);
+        total_cost += j.cost_usd.unwrap_or(0.0);
+        judged += 1;
+        println!("\n{} ({base})", p.attributes.name);
+        println!("  state: {}", serde_json::to_string(&state)?);
         println!(
-            "  {k}: choice={:?} score={:?} noul={:?} probs={:?} confidence={:?}",
-            a.choice, a.score, a.noul, a.probabilities, a.confidence
+            "  scam_language={:?} ({:?})  impersonation={:?} ({:?})  own_project_links={:?} ({:?})",
+            j.scam_language,
+            j.scam_language(),
+            j.impersonation,
+            j.impersonation(),
+            j.own_project_links,
+            j.own_project_links()
         );
+        println!("  has_theme={:?} narrative={:?} probs={:?}", j.has_theme, j.narrative, j.narrative_probabilities);
+        println!("  latency {} ms, cost ${:.6}", j.latency_ms, j.cost_usd.unwrap_or(0.0));
     }
-    println!("raw response:\n{}", serde_json::to_string_pretty(&d.raw)?);
+    println!("\njudged {judged} tokens, total Jev cost ${total_cost:.6}");
+    Ok(())
+}
+
+async fn llm() -> Result<()> {
+    let Some(llm) = Llm::from_env() else {
+        anyhow::bail!("Set OPENROUTER_API_KEY in .env and leave LLM_MODE unset (or \"openrouter\").");
+    };
+    let c = llm
+        .complete(
+            "You write one-sentence token risk notes. Cite each fact as [f1]. Use only the numbers given.",
+            "Facts: f1 liquidity_usd=18400; f2 top10_holders_pct=31.5; f3 mint_authority=revoked. Write the note.",
+            300,
+        )
+        .await?;
+    println!(
+        "model: {}\n{}\ncost ${:.6}, tokens {:?}/{:?}, {} ms",
+        c.model,
+        c.text,
+        c.cost_usd.unwrap_or(0.0),
+        c.prompt_tokens,
+        c.completion_tokens,
+        c.latency.as_millis()
+    );
     Ok(())
 }
 

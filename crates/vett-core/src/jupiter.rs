@@ -1,8 +1,12 @@
 //! Jupiter Swap API (v1). Keyless lite host by default; `JUPITER_API_KEY` switches to the keyed host.
+//! Free organizations get 1 request every 2 s, so every call waits its turn
+//! (`JUPITER_MIN_INTERVAL_MS`, default 2000; lower it on a paid plan).
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::util::MinInterval;
 
 pub const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 pub const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -81,17 +85,27 @@ pub struct Jupiter {
     base: &'static str,
     api_key: Option<String>,
     http: reqwest::Client,
+    throttle: MinInterval,
 }
 
+pub const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(2_000);
+
 impl Jupiter {
-    pub fn new(api_key: Option<String>) -> Self {
+    pub fn new(api_key: Option<String>, min_interval: Duration) -> Self {
         let base = if api_key.is_some() { "https://api.jup.ag/swap/v1" } else { "https://lite-api.jup.ag/swap/v1" };
         let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().expect("reqwest client");
-        Self { base, api_key, http }
+        Self { base, api_key, http, throttle: MinInterval::new(min_interval) }
     }
 
+    /// `JUPITER_API_KEY`, `JUPITER_MIN_INTERVAL_MS`.
     pub fn from_env() -> Self {
-        Self::new(std::env::var("JUPITER_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()))
+        let key = std::env::var("JUPITER_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let interval = std::env::var("JUPITER_MIN_INTERVAL_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(DEFAULT_MIN_INTERVAL);
+        Self::new(key, interval)
     }
 
     fn req(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -118,6 +132,7 @@ impl Jupiter {
             ("slippageBps", &slippage_bps.to_string()),
         ])
         .expect("static query");
+        self.throttle.acquire().await;
         let res = self.req(self.http.get(format!("{}/quote?{qs}", self.base))).send().await?;
         Ok(Self::check(res).await?.json().await?)
     }
@@ -130,6 +145,7 @@ impl Jupiter {
             "dynamicComputeUnitLimit": true,
             "prioritizationFeeLamports": { "priorityLevelWithMaxLamports": { "maxLamports": 1_000_000, "priorityLevel": "high" } },
         });
+        self.throttle.acquire().await;
         let res = self.req(self.http.post(format!("{}/swap", self.base))).json(&body).send().await?;
         Ok(Self::check(res).await?.json().await?)
     }

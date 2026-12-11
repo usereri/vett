@@ -5,13 +5,17 @@
 //! - [`solana`]: JSON-RPC client, SPL / Token-2022 mint parsing, metadata.
 //! - [`jupiter`]: swap quotes and transactions.
 //! - [`autopilot`]: price guard (more to come: wallets, exits).
-//! - [`jev`]: typed decision model client.
+//! - [`jev`]: typed decision model client (Jev via OpenRouter or TypeSafe).
+//! - [`judgments`]: every Jev question, in one place.
+//! - [`llm`]: text model client (OpenRouter) for memos and briefs.
 
 pub mod autopilot;
 pub mod coingecko;
 pub mod facts;
 pub mod jev;
+pub mod judgments;
 pub mod jupiter;
+pub mod llm;
 pub mod solana;
 pub mod util;
 
