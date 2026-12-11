@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/vett-core", "crates/vett"]
+exclude = ["anchor"]
 resolver = "3"
 
 [workspace.package]
