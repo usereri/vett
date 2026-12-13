@@ -21,6 +21,34 @@ pub struct SeenToken {
     pub due_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertRow {
+    /// buy | watch | skip (a closed watch) | dropped (a buy that failed a follow-up)
+    pub action: String,
+    pub message_id: Option<i32>,
+    pub sent_at: i64,
+    pub price_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlertReport {
+    pub mint: String,
+    pub symbol: Option<String>,
+    pub price_usd: Option<f64>,
+    pub reserve_usd: Option<f64>,
+    pub dropped: bool,
+    /// (horizon, price, liquidity)
+    pub outcomes: Vec<(String, Option<f64>, Option<f64>)>,
+}
+
+fn price(v: &Vetting) -> Option<f64> {
+    v.facts.value::<Option<f64>>("pool.price_usd").flatten()
+}
+
+fn reserve(v: &Vetting) -> Option<f64> {
+    v.facts.value::<Option<f64>>("pool.reserve_usd").flatten()
+}
+
 #[derive(Debug, Clone)]
 pub struct DueToken {
     pub mint: String,
@@ -251,39 +279,38 @@ impl Store {
         Ok(())
     }
 
-    /// Records an alert; false if this chat was already alerted about this token.
-    pub async fn record_alert(&self, chat_id: i64, mint: &str, action: &str) -> Result<bool> {
-        let r = sqlx::query("INSERT OR IGNORE INTO alerts (chat_id, mint, action, sent_at) VALUES (?, ?, ?, ?)")
-            .bind(chat_id)
-            .bind(mint)
-            .bind(action)
-            .bind(now())
-            .execute(&self.pool)
-            .await?;
+    /// Records an alert with the price and liquidity at alert time; false if this chat was already
+    /// alerted about this token.
+    pub async fn record_alert(&self, chat_id: i64, v: &Vetting) -> Result<bool> {
+        let r = sqlx::query(
+            "INSERT OR IGNORE INTO alerts (chat_id, mint, action, sent_at, symbol, pool_address, price_usd, reserve_usd) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(chat_id)
+        .bind(&v.mint)
+        .bind(v.decision.action.as_str())
+        .bind(now())
+        .bind(&v.symbol)
+        .bind(&v.pool_address)
+        .bind(price(v))
+        .bind(reserve(v))
+        .execute(&self.pool)
+        .await?;
         Ok(r.rows_affected() > 0)
     }
 
-    /// The alert already sent to a chat about a token: its action and Telegram message id.
-    pub async fn alert(&self, chat_id: i64, mint: &str) -> Result<Option<(String, Option<i32>)>> {
-        let r = sqlx::query("SELECT action, message_id FROM alerts WHERE chat_id = ? AND mint = ?")
+    pub async fn alert(&self, chat_id: i64, mint: &str) -> Result<Option<AlertRow>> {
+        let r = sqlx::query("SELECT action, message_id, sent_at, price_usd FROM alerts WHERE chat_id = ? AND mint = ?")
             .bind(chat_id)
             .bind(mint)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(r.map(|r| (r.get("action"), r.get("message_id"))))
-    }
-
-    /// Updates a chat's alert about a token (an upgrade, or a drop after a WATCH).
-    pub async fn update_alert(&self, chat_id: i64, mint: &str, action: &str, message_id: Option<i32>) -> Result<()> {
-        sqlx::query("UPDATE alerts SET action = ?, message_id = ?, sent_at = ? WHERE chat_id = ? AND mint = ?")
-            .bind(action)
-            .bind(message_id)
-            .bind(now())
-            .bind(chat_id)
-            .bind(mint)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        Ok(r.map(|r| AlertRow {
+            action: r.get("action"),
+            message_id: r.get("message_id"),
+            sent_at: r.get("sent_at"),
+            price_usd: r.get("price_usd"),
+        }))
     }
 
     pub async fn set_alert_message(&self, chat_id: i64, mint: &str, message_id: i32) -> Result<()> {
@@ -296,15 +323,120 @@ impl Store {
         Ok(())
     }
 
-    /// Queues a follow-up look at a watched token, up to `max_passes` looks in total.
-    pub async fn requeue_watch(&self, mint: &str, due_at: i64, max_passes: i64) -> Result<bool> {
-        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes < ?")
+    /// A WATCH alert turned BUY-ELIGIBLE: the buy alert becomes the chat's alert, priced now.
+    pub async fn upgrade_alert(&self, chat_id: i64, v: &Vetting, message_id: Option<i32>) -> Result<()> {
+        sqlx::query(
+            "UPDATE alerts SET action = 'buy', message_id = ?, sent_at = ?, symbol = ?, pool_address = ?, price_usd = ?, reserve_usd = ? \
+             WHERE chat_id = ? AND mint = ?",
+        )
+        .bind(message_id)
+        .bind(now())
+        .bind(&v.symbol)
+        .bind(&v.pool_address)
+        .bind(price(v))
+        .bind(reserve(v))
+        .bind(chat_id)
+        .bind(&v.mint)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A WATCH alert's token failed a follow-up look (its message is deleted).
+    pub async fn close_watch(&self, chat_id: i64, mint: &str) -> Result<()> {
+        sqlx::query("UPDATE alerts SET action = 'skip', message_id = NULL WHERE chat_id = ? AND mint = ?")
+            .bind(chat_id)
+            .bind(mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A BUY alert's token failed a follow-up look. Outcomes keep being tracked.
+    pub async fn drop_alert(&self, chat_id: i64, mint: &str, reason: &str) -> Result<()> {
+        sqlx::query("UPDATE alerts SET action = 'dropped', dropped_at = ?, drop_reason = ? WHERE chat_id = ? AND mint = ?")
+            .bind(now())
+            .bind(reason)
+            .bind(chat_id)
+            .bind(mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Queues a follow-up look at an alerted token, up to `max` follow-ups.
+    pub async fn requeue_followup(&self, mint: &str, due_at: i64, max: i64) -> Result<bool> {
+        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, followups = followups + 1 WHERE mint = ? AND followups < ?")
             .bind(due_at)
             .bind(mint)
-            .bind(max_passes)
+            .bind(max)
             .execute(&self.pool)
             .await?;
         Ok(r.rows_affected() > 0)
+    }
+
+    /// BUY alerts (kept or dropped) whose `horizon` check is due: at least `secs` after the alert,
+    /// and not more than 6 h late (older ones are skipped rather than measured at the wrong time).
+    pub async fn outcomes_due(&self, horizon: &str, secs: i64) -> Result<Vec<(i64, String, String)>> {
+        let t = now();
+        let rows = sqlx::query(
+            "SELECT a.chat_id, a.mint, a.pool_address FROM alerts a \
+             WHERE a.action IN ('buy', 'dropped') AND a.pool_address IS NOT NULL AND a.sent_at + ? <= ? AND a.sent_at + ? > ? \
+             AND NOT EXISTS (SELECT 1 FROM alert_outcomes o WHERE o.chat_id = a.chat_id AND o.mint = a.mint AND o.horizon = ?)",
+        )
+        .bind(secs)
+        .bind(t)
+        .bind(secs + 6 * 3600)
+        .bind(t)
+        .bind(horizon)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(|r| (r.get("chat_id"), r.get("mint"), r.get("pool_address"))).collect())
+    }
+
+    pub async fn insert_outcome(&self, chat_id: i64, mint: &str, horizon: &str, price_usd: Option<f64>, reserve_usd: Option<f64>) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO alert_outcomes (chat_id, mint, horizon, checked_at, price_usd, reserve_usd) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(chat_id)
+        .bind(mint)
+        .bind(horizon)
+        .bind(now())
+        .bind(price_usd)
+        .bind(reserve_usd)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A chat's BUY alerts since `since` with their measured outcomes, newest first.
+    pub async fn report_card(&self, chat_id: i64, since: i64) -> Result<Vec<AlertReport>> {
+        let rows = sqlx::query(
+            "SELECT mint, symbol, price_usd, reserve_usd, action FROM alerts \
+             WHERE chat_id = ? AND action IN ('buy', 'dropped') AND sent_at >= ? ORDER BY sent_at DESC",
+        )
+        .bind(chat_id)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let mint: String = r.get("mint");
+            let outs = sqlx::query("SELECT horizon, price_usd, reserve_usd FROM alert_outcomes WHERE chat_id = ? AND mint = ?")
+                .bind(chat_id)
+                .bind(&mint)
+                .fetch_all(&self.pool)
+                .await?;
+            out.push(AlertReport {
+                mint,
+                symbol: r.get("symbol"),
+                price_usd: r.get("price_usd"),
+                reserve_usd: r.get("reserve_usd"),
+                dropped: r.get::<String, _>("action") == "dropped",
+                outcomes: outs.iter().map(|o| (o.get("horizon"), o.get("price_usd"), o.get("reserve_usd"))).collect(),
+            });
+        }
+        Ok(out)
     }
 
     /// Queues a second look at `due_at` for tokens vetted only once so far. Returns whether it was queued.
@@ -343,6 +475,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vett_core::engine::{Evidence, Stage, judge};
+    use vett_core::facts::{Source, SourceKind, Unit};
+
+    fn vetting(mint: &str, pool: Option<&str>) -> Vetting {
+        let mut ev = Evidence::new(mint);
+        let src = Source::new(SourceKind::Coingecko, "t", "u");
+        ev.facts.add("pool.price_usd", Some(0.002), src.clone(), Some(Unit::Usd));
+        ev.facts.add("pool.reserve_usd", Some(30_000.0), src, Some(Unit::Usd));
+        ev.pool_address = pool.map(str::to_string);
+        let mut v = judge(&ev, Stage::Full, &Rules::default());
+        v.decision.action = Action::Buy;
+        v
+    }
 
     #[tokio::test]
     async fn token_lifecycle() {
@@ -369,8 +514,8 @@ mod tests {
         s.mark_vetted("M").await.unwrap();
         assert!(s.requeue_once("M", now() - 1).await.unwrap());
         assert!(!s.requeue_once("M", now() - 1).await.unwrap(), "only one second pass");
-        assert!(s.requeue_watch("M", now() - 1, 2).await.unwrap());
-        assert!(!s.requeue_watch("M", now() - 1, 2).await.unwrap(), "follow-ups are capped");
+        assert!(s.requeue_followup("M", now() - 1, 1).await.unwrap());
+        assert!(!s.requeue_followup("M", now() - 1, 1).await.unwrap(), "follow-ups are capped");
         s.mark_error("M", "boom", -10, 2).await.unwrap();
         assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
         s.mark_error("M", "boom", -10, 2).await.unwrap();
@@ -392,12 +537,24 @@ mod tests {
         assert!(c.wants(Action::Watch));
         s.set_chat_block_pumpfun(42, true).await.unwrap();
         assert!(s.chat(42).await.unwrap().unwrap().rules().block_pumpfun);
-        assert!(s.record_alert(42, "M", "buy").await.unwrap());
-        assert!(!s.record_alert(42, "M", "buy").await.unwrap(), "one alert per token");
-        assert_eq!(s.alert(42, "M").await.unwrap(), Some(("buy".into(), None)));
+        let v = vetting("M", Some("P"));
+        assert!(s.record_alert(42, &v).await.unwrap());
+        assert!(!s.record_alert(42, &v).await.unwrap(), "one alert per token");
+        let a = s.alert(42, "M").await.unwrap().unwrap();
+        assert_eq!((a.action.as_str(), a.price_usd), ("buy", Some(0.002)));
         s.set_alert_message(42, "M", 7).await.unwrap();
-        s.update_alert(42, "M", "skip", None).await.unwrap();
-        assert_eq!(s.alert(42, "M").await.unwrap(), Some(("skip".into(), None)));
+        assert_eq!(s.alert(42, "M").await.unwrap().unwrap().message_id, Some(7));
+        // Report card: nothing due yet; backdate the alert by 1h and the 1h check is due.
+        assert!(s.outcomes_due("1h", 3600).await.unwrap().is_empty());
+        sqlx::query("UPDATE alerts SET sent_at = sent_at - 3700").execute(&s.pool).await.unwrap();
+        assert_eq!(s.outcomes_due("1h", 3600).await.unwrap(), vec![(42, "M".to_string(), "P".to_string())]);
+        s.insert_outcome(42, "M", "1h", Some(0.001), Some(500.0)).await.unwrap();
+        assert!(s.outcomes_due("1h", 3600).await.unwrap().is_empty());
+        s.drop_alert(42, "M", "liquidity pulled").await.unwrap();
+        let card = s.report_card(42, 0).await.unwrap();
+        assert_eq!(card.len(), 1);
+        assert!(card[0].dropped);
+        assert_eq!(card[0].outcomes, vec![("1h".to_string(), Some(0.001), Some(500.0))]);
         s.unsubscribe_chat(42).await.unwrap();
         assert!(s.active_chats().await.unwrap().is_empty());
         assert!(s.forget_chat(42).await.unwrap());

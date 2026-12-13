@@ -18,6 +18,7 @@ use anyhow::Result;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use vett_core::engine::{Action, Engine, Preset, Rules, Stage, VetOpts, Vetting, judge};
+use vett_core::coingecko::types::num;
 use vett_core::facts::links;
 
 use crate::bot::Notifier;
@@ -25,10 +26,12 @@ use crate::registry::Registry;
 use crate::store::{SeenToken, Store, now};
 use crate::ws::{NewTokenEvent, run_new_tokens};
 
-/// A token some chat is watching is looked at again this often...
-const WATCH_RECHECK_SECS: i64 = 30 * 60;
-/// ...until it has been vetted this many times after its first look.
-const WATCH_MAX_PASSES: i64 = 3;
+/// Tokens a chat was alerted about (BUY or WATCH) are looked at again this often...
+const FOLLOWUP_SECS: i64 = 30 * 60;
+/// ...this many times (BUY alerts: at +30 and +60 min).
+const MAX_FOLLOWUPS: i64 = 2;
+/// Report card horizons after each BUY alert.
+const HORIZONS: [(&str, i64); 3] = [("1h", 3600), ("6h", 6 * 3600), ("24h", 24 * 3600)];
 
 pub const NETWORK: &str = "solana";
 
@@ -71,6 +74,7 @@ impl Scout {
         let mut poll = tokio::time::interval(me.cfg.poll_every);
         let mut work = tokio::time::interval(Duration::from_secs(5));
         let mut report = tokio::time::interval(Duration::from_secs(600));
+        let mut outcomes = tokio::time::interval(Duration::from_secs(300));
         report.tick().await;
         let mut commit = tokio::time::interval(me.commit_every);
         commit.tick().await;
@@ -104,12 +108,51 @@ impl Scout {
                 }
                 _ = work.tick() => me.work().await,
                 _ = report.tick() => me.print_report(started).await,
+                _ = outcomes.tick() => if me.notifier.is_some() { me.measure_outcomes().await },
                 _ = commit.tick() => me.commit().await,
             }
         }
         me.commit().await;
         me.print_report(started).await;
         Ok(())
+    }
+
+    /// Report card: price and liquidity at +1h / +6h / +24h after each BUY alert, one batched
+    /// pools call per 50 pools.
+    async fn measure_outcomes(&self) {
+        let mut due = Vec::new();
+        for (h, secs) in HORIZONS {
+            match self.store.outcomes_due(h, secs).await {
+                Ok(rows) => due.extend(rows.into_iter().map(|(chat, mint, pool)| (h, chat, mint, pool))),
+                Err(e) => return tracing::warn!(error = %e, "outcomes due"),
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let mut pools: Vec<String> = due.iter().map(|d| d.3.clone()).collect();
+        pools.sort();
+        pools.dedup();
+        let mut now_by_pool = std::collections::HashMap::new();
+        for chunk in pools.chunks(50) {
+            match self.engine.cg.pools_multi(NETWORK, chunk).await {
+                Ok(r) => {
+                    for p in &r.body.data {
+                        let a = &p.attributes;
+                        now_by_pool.insert(a.address.clone(), (num(a.base_token_price_usd.as_ref()), num(a.reserve_in_usd.as_ref())));
+                    }
+                }
+                Err(e) => return tracing::warn!(error = %e, "outcome prices"),
+            }
+        }
+        for (h, chat, mint, pool) in due {
+            // A pool GeckoTerminal no longer returns is recorded as empty: liquidity gone.
+            let (price, reserve) = now_by_pool.get(&pool).copied().unwrap_or((None, Some(0.0)));
+            if let Err(e) = self.store.insert_outcome(chat, &mint, h, price, reserve).await {
+                tracing::warn!(error = %e, "insert outcome");
+            }
+        }
+        tracing::info!(pools = pools.len(), "alert outcomes measured");
     }
 
     async fn on_new_token(&self, ev: NewTokenEvent) {
@@ -205,7 +248,7 @@ impl Scout {
                         let _ = self.store.mark_vetted(&t.mint).await;
                         print_alert(&v, &t.source);
                         if let Some(n) = &self.notifier {
-                            let watch_open = n.notify(&ev, stage).await;
+                            let open = n.notify(&ev, stage).await;
                             // Stricter subscribers wait for an older token: take one more look then,
                             // unless the token already failed a hard check.
                             let wait = n.max_min_age().await as i64 * 60;
@@ -217,10 +260,10 @@ impl Scout {
                                 && let Ok(true) = self.store.requeue_once(&t.mint, created + wait).await
                             {
                                 tracing::info!(mint = %t.mint, in_min = (created + wait - now()) / 60, "second look queued");
-                            } else if watch_open
-                                && let Ok(true) = self.store.requeue_watch(&t.mint, now() + WATCH_RECHECK_SECS, WATCH_MAX_PASSES).await
+                            } else if open
+                                && let Ok(true) = self.store.requeue_followup(&t.mint, now() + FOLLOWUP_SECS, MAX_FOLLOWUPS).await
                             {
-                                tracing::info!(mint = %t.mint, "watch follow-up queued");
+                                tracing::info!(mint = %t.mint, "alert follow-up queued");
                             }
                         }
                     }

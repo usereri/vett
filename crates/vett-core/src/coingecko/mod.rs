@@ -219,6 +219,11 @@ impl CoinGecko {
         self.get(&format!("/onchain/networks/{network}/pools/{address}"), &[("include", INCLUDE_POOL)], Some(Duration::from_secs(20))).await
     }
 
+    /// Up to 50 pools in one call (Analyst+; 30 on lower plans).
+    pub async fn pools_multi(&self, network: &str, addresses: &[String]) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
+        self.get(&format!("/onchain/networks/{network}/pools/multi/{}", addresses.join(",")), &[("include", "base_token")], None).await
+    }
+
     pub async fn token_pools(&self, network: &str, token: &str) -> Result<CgResponse<JsonApi<Vec<Pool>>>, CgError> {
         self.get(&format!("/onchain/networks/{network}/tokens/{token}/pools"), &[("include", INCLUDE_POOL)], Some(Duration::from_secs(30)))
             .await

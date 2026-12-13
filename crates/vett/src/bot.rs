@@ -8,14 +8,14 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode};
+use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode, ReplyParameters};
 use teloxide::utils::command::BotCommands;
 use vett_core::coingecko::types::num;
 use vett_core::engine::{Action, Engine, Evidence, Preset, Stage, Status, VetOpts, Vetting, judge};
 use vett_core::facts::links;
 
 use crate::registry::Registry;
-use crate::store::{ChatPrefs, Store, now};
+use crate::store::{AlertReport, AlertRow, ChatPrefs, Store, now};
 
 const NETWORK: &str = "solana";
 
@@ -53,10 +53,11 @@ pub struct Notifier {
 
 impl Notifier {
     /// Judges `ev` with each active chat's rules and alerts the chats whose level it meets,
-    /// at most once per chat and token. A WATCH alert is followed up: when the token later turns
-    /// BUY-ELIGIBLE the chat gets a buy alert, and when it upgrades or fails the watch message is
-    /// deleted so the chat isn't cluttered with tokens that went nowhere.
-    /// Returns whether any chat still holds a WATCH alert for this token (worth another look).
+    /// at most once per chat and token. Alerted tokens are followed up:
+    /// - WATCH: turns BUY-ELIGIBLE → a buy alert; upgraded or failed → the watch message is deleted.
+    /// - BUY: fails a later look → a "no longer eligible" reply to the alert, with the reasons.
+    ///
+    /// Returns whether any chat still holds an open BUY or WATCH alert (worth another look).
     pub async fn notify(&self, ev: &Evidence, stage: Stage) -> bool {
         let chats = match self.store.active_chats().await {
             Ok(c) => c,
@@ -65,56 +66,108 @@ impl Notifier {
                 return false;
             }
         };
-        let mut watch_open = false;
+        let mut open = false;
         let mut by_rules: HashMap<(Preset, bool), Vetting> = HashMap::new();
         for chat in chats {
             let v = by_rules.entry((chat.preset, chat.block_pumpfun)).or_insert_with(|| judge(ev, stage, &chat.rules()));
             let id = ChatId(chat.chat_id);
             let action = v.decision.action;
-            match self.store.alert(chat.chat_id, &v.mint).await {
-                Ok(Some((prev, msg))) if prev == "watch" => match action {
-                    Action::Watch => watch_open = true,
-                    Action::Buy | Action::Skip => {
-                        let mut new_msg = None;
-                        if action == Action::Buy {
-                            match send_card(&self.bot, id, v, true).await {
-                                Ok(m) => new_msg = Some(m.id.0),
-                                Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "upgrade alert send failed"),
+            let prev = match self.store.alert(chat.chat_id, &v.mint).await {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(error = %e, "read alert");
+                    continue;
+                }
+            };
+            match prev {
+                Some(a) if a.action == "watch" => match action {
+                    Action::Watch => open = true,
+                    Action::Buy => {
+                        let msg = match send_card(&self.bot, id, v, true).await {
+                            Ok(m) => Some(m.id.0),
+                            Err(e) => {
+                                tracing::warn!(chat = chat.chat_id, error = %e, "upgrade alert send failed");
+                                None
                             }
-                        }
-                        if let Some(m) = msg {
-                            // Bots can delete their own messages for 48 hours; older ones just stay.
-                            let _ = self.bot.delete_message(id, MessageId(m)).await;
-                        }
-                        if let Err(e) = self.store.update_alert(chat.chat_id, &v.mint, action.as_str(), new_msg).await {
-                            tracing::warn!(error = %e, "update alert");
-                        }
-                        tracing::info!(chat = chat.chat_id, mint = %v.mint, to = action.as_str(), "watch alert resolved");
+                        };
+                        delete_quietly(&self.bot, id, a.message_id).await;
+                        let _ = self.store.upgrade_alert(chat.chat_id, v, msg).await;
+                        open = true;
+                        tracing::info!(chat = chat.chat_id, mint = %v.mint, "watch upgraded to buy");
+                    }
+                    Action::Skip => {
+                        delete_quietly(&self.bot, id, a.message_id).await;
+                        let _ = self.store.close_watch(chat.chat_id, &v.mint).await;
+                        tracing::info!(chat = chat.chat_id, mint = %v.mint, "watch dropped, message deleted");
                     }
                 },
-                Ok(Some(_)) => {}
-                Ok(None) if chat.wants(action) => match self.store.record_alert(chat.chat_id, &v.mint, action.as_str()).await {
+                Some(a) if a.action == "buy" => {
+                    if action == Action::Skip {
+                        let reason = v.decision.reasons.first().cloned().unwrap_or_default();
+                        if let Err(e) = send_dropped(&self.bot, id, v, &a).await {
+                            tracing::warn!(chat = chat.chat_id, error = %e, "drop notice send failed");
+                        }
+                        let _ = self.store.drop_alert(chat.chat_id, &v.mint, &reason).await;
+                        tracing::info!(chat = chat.chat_id, mint = %v.mint, %reason, "buy alert no longer eligible");
+                    } else {
+                        open = true;
+                    }
+                }
+                Some(_) => {}
+                None if chat.wants(action) => match self.store.record_alert(chat.chat_id, v).await {
                     Ok(true) => match send_card(&self.bot, id, v, true).await {
                         Ok(m) => {
                             let _ = self.store.set_alert_message(chat.chat_id, &v.mint, m.id.0).await;
-                            watch_open |= action == Action::Watch;
+                            open = true;
                         }
                         Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed"),
                     },
                     Ok(false) => {}
                     Err(e) => tracing::warn!(error = %e, "record alert"),
                 },
-                Ok(None) => {}
-                Err(e) => tracing::warn!(error = %e, "read alert"),
+                None => {}
             }
         }
-        watch_open
+        open
     }
 
     /// The longest minimum token age any subscriber's preset asks for (minutes).
     pub async fn max_min_age(&self) -> u32 {
         self.store.active_chats().await.unwrap_or_default().iter().map(|c| c.rules().min_age_minutes).max().unwrap_or(0)
     }
+}
+
+/// Bots can delete their own messages for 48 hours; older ones just stay.
+async fn delete_quietly(bot: &Bot, chat: ChatId, message_id: Option<i32>) {
+    if let Some(m) = message_id {
+        let _ = bot.delete_message(chat, MessageId(m)).await;
+    }
+}
+
+/// Replies to a BUY alert whose token failed a follow-up look.
+async fn send_dropped(bot: &Bot, chat: ChatId, v: &Vetting, alert: &AlertRow) -> ResponseResult<Message> {
+    let mins = (now() - alert.sent_at).max(0) / 60;
+    let price_now = v.facts.value::<Option<f64>>("pool.price_usd").flatten();
+    let change = match (alert.price_usd, price_now) {
+        (Some(a), Some(b)) if a > 0.0 => format!(", price {} since the alert", pct_change(b / a - 1.0)),
+        _ => String::new(),
+    };
+    let mut s = format!(
+        "⚠️ <b>{}</b> is no longer eligible ({mins} min after the alert{change}).\n",
+        html_escape(v.symbol.as_deref().unwrap_or("?"))
+    );
+    for c in v.checks.iter().filter(|c| c.status == Status::Fail).take(3) {
+        s.push_str(&format!("❌ {}: {}\n", html_escape(&c.label), html_escape(&c.detail)));
+    }
+    let mut req = bot.send_message(chat, s).parse_mode(ParseMode::Html).link_preview_options(no_preview());
+    if let Some(m) = alert.message_id {
+        req = req.reply_parameters(ReplyParameters::new(MessageId(m)).allow_sending_without_reply());
+    }
+    req.await
+}
+
+fn pct_change(x: f64) -> String {
+    format!("{}{:.0}%", if x >= 0.0 { "+" } else { "−" }, (x * 100.0).abs())
 }
 
 pub fn bot_from_env() -> Option<Bot> {
@@ -170,7 +223,7 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
             reply(&bot, chat, rules_text(&prefs), Some(rules_keyboard(&prefs))).await
         }
         Command::Vett(arg) => vett_command(&bot, chat, arg.trim(), &ctx).await,
-        Command::Status => reply(&bot, chat, status_text(&ctx).await, None).await,
+        Command::Status => reply(&bot, chat, status_text(&ctx, chat).await, None).await,
         Command::Stop => {
             ctx.store.unsubscribe_chat(chat.0).await.map_err(internal)?;
             reply(&bot, chat, "Alerts paused. /start to resume.".into(), None).await
@@ -354,7 +407,7 @@ pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> 
     send(bot, chat, s, None).await
 }
 
-async fn status_text(ctx: &BotCtx) -> String {
+async fn status_text(ctx: &BotCtx, chat: ChatId) -> String {
     let mut s = String::from("<b>Vett status</b>\n");
     if let Ok(c) = ctx.store.counts_since(now() - 86_400).await {
         s.push_str(&format!(
@@ -375,6 +428,74 @@ async fn status_text(ctx: &BotCtx) -> String {
         },
         None => s.push_str("Onchain registry: disabled.\n"),
     }
+    if let Ok(rows) = ctx.store.report_card(chat.0, now() - 7 * 86_400).await {
+        s.push('\n');
+        s.push_str(&report_card_text(&rows));
+    }
+    s
+}
+
+/// What happened after a BUY alert, as a fraction: −1 when the liquidity was pulled.
+fn outcome_change(r: &AlertReport, horizon: &str) -> Option<(f64, bool)> {
+    let (_, price, reserve) = r.outcomes.iter().find(|(h, _, _)| h == horizon)?;
+    if let (Some(then), Some(now)) = (r.reserve_usd, reserve)
+        && then > 0.0
+        && *now < then * 0.2
+    {
+        return Some((-1.0, true));
+    }
+    match (r.price_usd, price) {
+        (Some(a), Some(b)) if a > 0.0 => Some((b / a - 1.0, false)),
+        _ => None,
+    }
+}
+
+fn report_card_text(rows: &[AlertReport]) -> String {
+    if rows.is_empty() {
+        return "<b>Your buy alerts, last 7 days</b>: none yet.".into();
+    }
+    let mut s = format!("<b>Your buy alerts, last 7 days</b>: {}\n", rows.len());
+    for h in ["1h", "6h", "24h"] {
+        let mut changes: Vec<f64> = Vec::new();
+        let mut pulled = 0;
+        for r in rows {
+            if let Some((c, p)) = outcome_change(r, h) {
+                changes.push(c);
+                pulled += p as usize;
+            }
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let up = changes.iter().filter(|c| **c > 0.0).count();
+        changes.sort_by(f64::total_cmp);
+        let median = changes[changes.len() / 2];
+        s.push_str(&format!(
+            "After {h} ({} measured): {up} up · {} down{} · median {}\n",
+            changes.len(),
+            changes.len() - up,
+            if pulled > 0 { format!(" ({pulled} with liquidity pulled)") } else { String::new() },
+            pct_change(median)
+        ));
+    }
+    let dropped = rows.iter().filter(|r| r.dropped).count();
+    if dropped > 0 {
+        s.push_str(&format!("Flagged \"no longer eligible\" by a follow-up: {dropped}\n"));
+    }
+    s.push_str("Latest:\n");
+    for r in rows.iter().take(6) {
+        let parts: Vec<String> = ["1h", "6h", "24h"]
+            .iter()
+            .filter_map(|h| outcome_change(r, h).map(|(c, p)| format!("{h} {}", if p { "LP pulled".into() } else { pct_change(c) })))
+            .collect();
+        s.push_str(&format!(
+            "• <a href=\"{}\">{}</a>{}: {}\n",
+            links::gt_token(NETWORK, &r.mint),
+            html_escape(r.symbol.as_deref().unwrap_or("?")),
+            if r.dropped { " ⚠️" } else { "" },
+            if parts.is_empty() { "not measured yet".to_string() } else { parts.join(" · ") }
+        ));
+    }
     s
 }
 
@@ -391,7 +512,7 @@ fn rules_text(p: &ChatPrefs) -> String {
          • liquidity ≥ ${}\n\
          • top-10 holders ≤ {:.0}%\n\
          • developer holding ≤ {:.0}%\n\
-         • ≥ {} trades in the last hour\n\
+         • ≥ {} trades in the last hour, at most {:.0}% of buys under $1\n\
          • token at least {} min old\n\
          • GeckoTerminal trust score ≥ {:.0} ({})\n\
          • pump\u{200B}.fun launches: {}\n\
@@ -403,6 +524,7 @@ fn rules_text(p: &ChatPrefs) -> String {
         r.max_top10_pct,
         r.max_dev_holding_pct,
         r.min_tx_1h,
+        r.max_dust_buy_share * 100.0,
         r.min_age_minutes,
         r.min_gt_score,
         if r.gt_score_hard { "required" } else { "warning only" },
