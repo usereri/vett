@@ -32,6 +32,8 @@ pub enum Command {
     Status,
     #[command(description = "pause alerts")]
     Stop,
+    #[command(description = "delete everything stored about this chat")]
+    Forget,
     #[command(description = "show commands")]
     Help,
 }
@@ -122,6 +124,14 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
         Command::Stop => {
             ctx.store.unsubscribe_chat(chat.0).await.map_err(internal)?;
             reply(&bot, chat, "Alerts paused. /start to resume.".into(), None).await
+        }
+        Command::Forget => {
+            let text = if ctx.store.forget_chat(chat.0).await.map_err(internal)? {
+                "Done. Your chat ID, preset and alert settings are deleted and you won't get alerts. /start to begin again."
+            } else {
+                "Nothing stored for this chat."
+            };
+            reply(&bot, chat, text.into(), None).await
         }
         Command::Help => reply(&bot, chat, html_escape(&Command::descriptions().to_string()), None).await,
     }

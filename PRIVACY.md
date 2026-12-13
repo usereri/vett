@@ -37,7 +37,7 @@ We don't sell, rent or share your data. We don't use it for advertising, analyti
 ## Your choices
 
 - `/stop` pauses alerts. Your chat record stays, so `/start` brings your settings back.
-- To have your record deleted completely, contact us (below). You can also block the bot, which stops all messages from it.
+- `/forget` deletes your chat record completely, straight away. You can also contact us (below), or block the bot, which stops all messages from it.
 
 ## Not financial advice
 
@@ -49,4 +49,4 @@ If this policy changes, we'll update the date at the top. Big changes will be an
 
 ## Contact
 
-Questions or deletion requests: [CONTACT — Telegram handle or email]
+Questions or deletion requests: @usereri

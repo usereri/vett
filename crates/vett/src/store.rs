@@ -237,6 +237,12 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes everything stored about a chat. Returns whether a record existed.
+    pub async fn forget_chat(&self, chat_id: i64) -> Result<bool> {
+        let r = sqlx::query("DELETE FROM chats WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     pub async fn active_chats(&self) -> Result<Vec<ChatPrefs>> {
         let rows = sqlx::query("SELECT chat_id, preset, min_action, active FROM chats WHERE active = 1").fetch_all(&self.pool).await?;
         Ok(rows.iter().map(Self::chat_from_row).collect())
@@ -290,6 +296,9 @@ mod tests {
         assert!(c.wants(Action::Watch));
         s.unsubscribe_chat(42).await.unwrap();
         assert!(s.active_chats().await.unwrap().is_empty());
+        assert!(s.forget_chat(42).await.unwrap());
+        assert!(s.chat(42).await.unwrap().is_none());
+        assert!(!s.forget_chat(42).await.unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
