@@ -4730,6 +4730,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "futures-util",
+ "rustls",
  "serde",
  "serde_json",
  "solana-sdk",

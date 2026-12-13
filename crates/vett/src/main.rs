@@ -94,6 +94,9 @@ enum RegistryCmd {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Both rustls backends end up linked (reqwest 0.12 via teloxide brings ring, 0.13 brings aws-lc-rs),
+    // so pick one explicitly before any TLS connection is made.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
