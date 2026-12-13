@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <defs>
+    <radialGradient id="bg" cx="30%" cy="40%" r="90%">
+      <stop offset="0" stop-color="#1A1F3D"/>
+      <stop offset="1" stop-color="#070914"/>
+    </radialGradient>
+    <linearGradient id="sol" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9945FF"/>
+      <stop offset="1" stop-color="#14F195"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <g transform="translate(36,36) scale(0.42)">
+    <circle cx="292" cy="292" r="150" fill="#14F195" fill-opacity="0.06"/>
+    <circle cx="292" cy="292" r="150" fill="none" stroke="url(#sol)" stroke-width="38"/>
+    <line x1="420" y1="420" x2="488" y2="488" stroke="#14F195" stroke-width="56" stroke-linecap="round"/>
+    <polyline points="218,296 272,350 372,236" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+    <text x="290" y="150" fill="#FFFFFF" font-size="72" font-weight="700" letter-spacing="-1">Vett</text>
+    <text x="292" y="190" fill="#B8C0E0" font-size="21">New Solana pools, vetted</text>
+    <text x="292" y="216" fill="#B8C0E0" font-size="21">against your rules.</text>
+  </g>
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17" font-weight="600">
+    <rect x="40" y="282" width="128" height="40" rx="20" fill="#14F195" fill-opacity="0.14"/>
+    <circle cx="62" cy="302" r="7" fill="#14F195"/>
+    <text x="78" y="308" fill="#14F195">BUY</text>
+    <rect x="180" y="282" width="144" height="40" rx="20" fill="#FFC53D" fill-opacity="0.14"/>
+    <circle cx="202" cy="302" r="7" fill="#FFC53D"/>
+    <text x="218" y="308" fill="#FFC53D">WATCH</text>
+    <rect x="336" y="282" width="128" height="40" rx="20" fill="#FF5C5C" fill-opacity="0.14"/>
+    <circle cx="358" cy="302" r="7" fill="#FF5C5C"/>
+    <text x="374" y="308" fill="#FF5C5C">SKIP</text>
+    <text x="600" y="308" fill="#6B7394" font-size="14" font-weight="400" text-anchor="end">data: CoinGecko</text>
+  </g>
+</svg>

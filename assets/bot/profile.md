@@ -1,6 +1,6 @@
 # Vett — Telegram bot profile
 
-Set these with @BotFather: /setabouttext, /setdescription, /setuserpic.
+Set these with @BotFather: /setabouttext, /setdescription, /setuserpic, /setdescriptionpic.
 
 ## About (shown on the bot's profile, max 120 chars)
 
@@ -20,3 +20,7 @@ Data: CoinGecko, Solana RPC. Not financial advice.
 ## Profile picture
 
 avatar.png (640×640, source: avatar.svg)
+
+## Description picture
+
+description.png (640×360, source: description.svg). Shown above the description in an empty chat. Set with /setdescriptionpic.
