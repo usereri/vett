@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, ParseMode};
+use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode};
 use teloxide::utils::command::BotCommands;
 use vett_core::coingecko::types::num;
 use vett_core::engine::{Action, Engine, Evidence, Preset, Stage, Status, VetOpts, Vetting, judge};
@@ -53,28 +53,62 @@ pub struct Notifier {
 
 impl Notifier {
     /// Judges `ev` with each active chat's rules and alerts the chats whose level it meets,
-    /// at most once per chat and token.
-    pub async fn notify(&self, ev: &Evidence, stage: Stage) {
+    /// at most once per chat and token. A WATCH alert is followed up: when the token later turns
+    /// BUY-ELIGIBLE the chat gets a buy alert, and when it upgrades or fails the watch message is
+    /// deleted so the chat isn't cluttered with tokens that went nowhere.
+    /// Returns whether any chat still holds a WATCH alert for this token (worth another look).
+    pub async fn notify(&self, ev: &Evidence, stage: Stage) -> bool {
         let chats = match self.store.active_chats().await {
             Ok(c) => c,
-            Err(e) => return tracing::warn!(error = %e, "active chats"),
+            Err(e) => {
+                tracing::warn!(error = %e, "active chats");
+                return false;
+            }
         };
+        let mut watch_open = false;
         let mut by_rules: HashMap<(Preset, bool), Vetting> = HashMap::new();
         for chat in chats {
             let v = by_rules.entry((chat.preset, chat.block_pumpfun)).or_insert_with(|| judge(ev, stage, &chat.rules()));
-            if !chat.wants(v.decision.action) {
-                continue;
-            }
-            match self.store.record_alert(chat.chat_id, &v.mint, v.decision.action.as_str()).await {
-                Ok(true) => {
-                    if let Err(e) = send_card(&self.bot, ChatId(chat.chat_id), v, true).await {
-                        tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed");
+            let id = ChatId(chat.chat_id);
+            let action = v.decision.action;
+            match self.store.alert(chat.chat_id, &v.mint).await {
+                Ok(Some((prev, msg))) if prev == "watch" => match action {
+                    Action::Watch => watch_open = true,
+                    Action::Buy | Action::Skip => {
+                        let mut new_msg = None;
+                        if action == Action::Buy {
+                            match send_card(&self.bot, id, v, true).await {
+                                Ok(m) => new_msg = Some(m.id.0),
+                                Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "upgrade alert send failed"),
+                            }
+                        }
+                        if let Some(m) = msg {
+                            // Bots can delete their own messages for 48 hours; older ones just stay.
+                            let _ = self.bot.delete_message(id, MessageId(m)).await;
+                        }
+                        if let Err(e) = self.store.update_alert(chat.chat_id, &v.mint, action.as_str(), new_msg).await {
+                            tracing::warn!(error = %e, "update alert");
+                        }
+                        tracing::info!(chat = chat.chat_id, mint = %v.mint, to = action.as_str(), "watch alert resolved");
                     }
-                }
-                Ok(false) => {}
-                Err(e) => tracing::warn!(error = %e, "record alert"),
+                },
+                Ok(Some(_)) => {}
+                Ok(None) if chat.wants(action) => match self.store.record_alert(chat.chat_id, &v.mint, action.as_str()).await {
+                    Ok(true) => match send_card(&self.bot, id, v, true).await {
+                        Ok(m) => {
+                            let _ = self.store.set_alert_message(chat.chat_id, &v.mint, m.id.0).await;
+                            watch_open |= action == Action::Watch;
+                        }
+                        Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed"),
+                    },
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(error = %e, "record alert"),
+                },
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %e, "read alert"),
             }
         }
+        watch_open
     }
 
     /// The longest minimum token age any subscriber's preset asks for (minutes).
@@ -102,12 +136,15 @@ fn no_preview() -> LinkPreviewOptions {
 }
 
 async fn reply(bot: &Bot, chat: ChatId, html: String, kb: Option<InlineKeyboardMarkup>) -> ResponseResult<()> {
+    send(bot, chat, html, kb).await.map(|_| ())
+}
+
+async fn send(bot: &Bot, chat: ChatId, html: String, kb: Option<InlineKeyboardMarkup>) -> ResponseResult<Message> {
     let mut req = bot.send_message(chat, html).parse_mode(ParseMode::Html).link_preview_options(no_preview());
     if let Some(kb) = kb {
         req = req.reply_markup(kb);
     }
-    req.await?;
-    Ok(())
+    req.await
 }
 
 async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> ResponseResult<()> {
@@ -257,13 +294,13 @@ async fn vett_mint(bot: &Bot, chat: ChatId, mint: &str, ctx: &BotCtx) -> Respons
     let rules = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.rules()).unwrap_or_default();
     bot.send_chat_action(chat, teloxide::types::ChatAction::Typing).await.ok();
     match ctx.engine.vet(mint, None, &rules, VetOpts::default()).await {
-        Ok(v) => send_card(bot, chat, &v, false).await,
+        Ok(v) => send_card(bot, chat, &v, false).await.map(|_| ()),
         Err(e) => reply(bot, chat, format!("Couldn't vet <code>{}</code>: {}", html_escape(mint), html_escape(&e.to_string())), None).await,
     }
 }
 
 /// The verdict card: decision, key numbers, the checks that matter, links.
-pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> ResponseResult<()> {
+pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> ResponseResult<Message> {
     let (icon, action) = match v.decision.action {
         Action::Buy => ("🟢", "BUY-ELIGIBLE"),
         Action::Watch => ("🟡", "WATCH"),
@@ -314,7 +351,7 @@ pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> 
         v.mint,
         preset_name(v.preset)
     ));
-    reply(bot, chat, s, None).await
+    send(bot, chat, s, None).await
 }
 
 async fn status_text(ctx: &BotCtx) -> String {

@@ -263,6 +263,50 @@ impl Store {
         Ok(r.rows_affected() > 0)
     }
 
+    /// The alert already sent to a chat about a token: its action and Telegram message id.
+    pub async fn alert(&self, chat_id: i64, mint: &str) -> Result<Option<(String, Option<i32>)>> {
+        let r = sqlx::query("SELECT action, message_id FROM alerts WHERE chat_id = ? AND mint = ?")
+            .bind(chat_id)
+            .bind(mint)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.map(|r| (r.get("action"), r.get("message_id"))))
+    }
+
+    /// Updates a chat's alert about a token (an upgrade, or a drop after a WATCH).
+    pub async fn update_alert(&self, chat_id: i64, mint: &str, action: &str, message_id: Option<i32>) -> Result<()> {
+        sqlx::query("UPDATE alerts SET action = ?, message_id = ?, sent_at = ? WHERE chat_id = ? AND mint = ?")
+            .bind(action)
+            .bind(message_id)
+            .bind(now())
+            .bind(chat_id)
+            .bind(mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_alert_message(&self, chat_id: i64, mint: &str, message_id: i32) -> Result<()> {
+        sqlx::query("UPDATE alerts SET message_id = ? WHERE chat_id = ? AND mint = ?")
+            .bind(message_id)
+            .bind(chat_id)
+            .bind(mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Queues a follow-up look at a watched token, up to `max_passes` looks in total.
+    pub async fn requeue_watch(&self, mint: &str, due_at: i64, max_passes: i64) -> Result<bool> {
+        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes < ?")
+            .bind(due_at)
+            .bind(mint)
+            .bind(max_passes)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     /// Queues a second look at `due_at` for tokens vetted only once so far. Returns whether it was queued.
     pub async fn requeue_once(&self, mint: &str, due_at: i64) -> Result<bool> {
         let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes = 0")
@@ -325,6 +369,8 @@ mod tests {
         s.mark_vetted("M").await.unwrap();
         assert!(s.requeue_once("M", now() - 1).await.unwrap());
         assert!(!s.requeue_once("M", now() - 1).await.unwrap(), "only one second pass");
+        assert!(s.requeue_watch("M", now() - 1, 2).await.unwrap());
+        assert!(!s.requeue_watch("M", now() - 1, 2).await.unwrap(), "follow-ups are capped");
         s.mark_error("M", "boom", -10, 2).await.unwrap();
         assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
         s.mark_error("M", "boom", -10, 2).await.unwrap();
@@ -348,6 +394,10 @@ mod tests {
         assert!(s.chat(42).await.unwrap().unwrap().rules().block_pumpfun);
         assert!(s.record_alert(42, "M", "buy").await.unwrap());
         assert!(!s.record_alert(42, "M", "buy").await.unwrap(), "one alert per token");
+        assert_eq!(s.alert(42, "M").await.unwrap(), Some(("buy".into(), None)));
+        s.set_alert_message(42, "M", 7).await.unwrap();
+        s.update_alert(42, "M", "skip", None).await.unwrap();
+        assert_eq!(s.alert(42, "M").await.unwrap(), Some(("skip".into(), None)));
         s.unsubscribe_chat(42).await.unwrap();
         assert!(s.active_chats().await.unwrap().is_empty());
         assert!(s.forget_chat(42).await.unwrap());

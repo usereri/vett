@@ -25,6 +25,11 @@ use crate::registry::Registry;
 use crate::store::{SeenToken, Store, now};
 use crate::ws::{NewTokenEvent, run_new_tokens};
 
+/// A token some chat is watching is looked at again this often...
+const WATCH_RECHECK_SECS: i64 = 30 * 60;
+/// ...until it has been vetted this many times after its first look.
+const WATCH_MAX_PASSES: i64 = 3;
+
 pub const NETWORK: &str = "solana";
 
 pub struct ScoutConfig {
@@ -200,7 +205,7 @@ impl Scout {
                         let _ = self.store.mark_vetted(&t.mint).await;
                         print_alert(&v, &t.source);
                         if let Some(n) = &self.notifier {
-                            n.notify(&ev, stage).await;
+                            let watch_open = n.notify(&ev, stage).await;
                             // Stricter subscribers wait for an older token: take one more look then,
                             // unless the token already failed a hard check.
                             let wait = n.max_min_age().await as i64 * 60;
@@ -212,6 +217,10 @@ impl Scout {
                                 && let Ok(true) = self.store.requeue_once(&t.mint, created + wait).await
                             {
                                 tracing::info!(mint = %t.mint, in_min = (created + wait - now()) / 60, "second look queued");
+                            } else if watch_open
+                                && let Ok(true) = self.store.requeue_watch(&t.mint, now() + WATCH_RECHECK_SECS, WATCH_MAX_PASSES).await
+                            {
+                                tracing::info!(mint = %t.mint, "watch follow-up queued");
                             }
                         }
                     }
