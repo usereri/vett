@@ -73,9 +73,22 @@ impl Scout {
         let deadline = me.cfg.run_for.map(|d| tokio::time::Instant::now() + d);
 
         println!(
-            "Vett scout: {:?} preset, min age {} min, Ctrl-C to stop. Data: CoinGecko / GeckoTerminal.",
+            "Vett scout running (Ctrl-C to stop). Data: CoinGecko / GeckoTerminal.\n  Baseline: {:?} preset, first look at {} min. Used for the lines below and the onchain record.",
             me.cfg.rules.preset, me.cfg.rules.min_age_minutes
         );
+        if me.notifier.is_some() {
+            let chats = me.store.active_chats().await.unwrap_or_default();
+            let mut counts = std::collections::BTreeMap::new();
+            for c in &chats {
+                *counts.entry(format!("{:?}{}", c.preset, if c.block_pumpfun { " (no pump.fun)" } else { "" })).or_insert(0) += 1;
+            }
+            let list = counts.iter().map(|(p, n)| format!("{n} × {p}")).collect::<Vec<_>>().join(", ");
+            println!(
+                "  Telegram: {} subscribed chat(s){}. Each chat's alerts use its own preset.",
+                chats.len(),
+                if list.is_empty() { String::new() } else { format!(": {list}") }
+            );
+        }
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,

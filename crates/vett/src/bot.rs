@@ -344,7 +344,7 @@ async fn status_text(ctx: &BotCtx) -> String {
 const PRESET_HELP: &str = "• <b>Degen</b>: liquidity ≥ $3k, top-10 ≤ 60%, at least 5 min old, buy at score 60\n\
 • <b>Balanced</b>: liquidity ≥ $8k, top-10 ≤ 45%, dev ≤ 8%, at least 15 min old, buy at 75\n\
 • <b>Strict</b>: liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, at least 1 h old, GeckoTerminal trust score ≥ 50, buy at 85\n\
-All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns. You can also hide pump.fun launches.";
+All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns. You can also hide pump​.fun launches.";
 
 fn rules_text(p: &ChatPrefs) -> String {
     let r = p.rules();
@@ -357,7 +357,7 @@ fn rules_text(p: &ChatPrefs) -> String {
          • ≥ {} trades in the last hour\n\
          • token at least {} min old\n\
          • GeckoTerminal trust score ≥ {:.0} ({})\n\
-         • pump.fun launches: {}\n\
+         • pump​.fun launches: {}\n\
          • buy-eligible at score ≥ {}",
         preset_name(p.preset),
         level_name(&p.min_action),
