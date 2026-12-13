@@ -9,7 +9,7 @@
 //! | 5 | score < buy threshold                                      | watch  |
 //! | 6 | sellability, holders or LP removal unknown                 | watch  |
 //! | 7 | Jev: scam wording or impersonation unsettled               | watch  |
-//! | 8 | otherwise                                                  | buy    |
+//! | 8 | otherwise (warnings allowed, counted in the reason)        | buy    |
 //!
 //! "buy" means buy-eligible: Autopilot still applies the user's caps and the price guard.
 
@@ -90,7 +90,13 @@ pub fn decide(checks: &[CheckResult], score: i32, judgments: Option<&TokenJudgme
     if scam == Verdict3::Unsettled || imp == Verdict3::Unsettled {
         return d(Action::Watch, 7, vec!["The description or name is ambiguous; waiting for more signal.".into()]);
     }
-    d(Action::Buy, 8, vec![format!("All checks clear, score {score}.")])
+    let warnings = checks.iter().filter(|c| matches!(c.status, Status::Warn | Status::Fail)).count();
+    let head = if warnings == 0 {
+        format!("All checks clear, score {score}.")
+    } else {
+        format!("No dealbreakers and score {score} meets your {} buy threshold; {warnings} warning(s) below.", rules.min_buy_score)
+    };
+    d(Action::Buy, 8, vec![head])
 }
 
 #[cfg(test)]

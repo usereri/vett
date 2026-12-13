@@ -52,6 +52,10 @@ pub struct Rules {
     pub max_pool_age_hours: f64,
     /// Buy-eligible only at or above this score.
     pub min_buy_score: i32,
+    /// A GeckoTerminal trust score below `min_gt_score` drops the token (instead of only warning).
+    pub gt_score_hard: bool,
+    /// Hard drop for tokens launched on pump.fun (a per-chat toggle, off in every preset).
+    pub block_pumpfun: bool,
 }
 
 impl Rules {
@@ -71,6 +75,8 @@ impl Rules {
                 min_age_minutes: 5,
                 max_pool_age_hours: 6.0,
                 min_buy_score: 60,
+                gt_score_hard: false,
+                block_pumpfun: false,
             },
             Preset::Balanced => Self {
                 preset: p,
@@ -86,6 +92,8 @@ impl Rules {
                 min_age_minutes: 15,
                 max_pool_age_hours: 24.0,
                 min_buy_score: 75,
+                gt_score_hard: false,
+                block_pumpfun: false,
             },
             Preset::Strict => Self {
                 preset: p,
@@ -101,6 +109,8 @@ impl Rules {
                 min_age_minutes: 60,
                 max_pool_age_hours: 72.0,
                 min_buy_score: 85,
+                gt_score_hard: true,
+                block_pumpfun: false,
             },
         }
     }

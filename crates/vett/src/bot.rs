@@ -11,7 +11,7 @@ use teloxide::prelude::*;
 use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, ParseMode};
 use teloxide::utils::command::BotCommands;
 use vett_core::coingecko::types::num;
-use vett_core::engine::{Action, Engine, Evidence, Preset, Rules, Stage, Status, VetOpts, Vetting, judge};
+use vett_core::engine::{Action, Engine, Evidence, Preset, Stage, Status, VetOpts, Vetting, judge};
 use vett_core::facts::links;
 
 use crate::registry::Registry;
@@ -52,21 +52,34 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// Judges `ev` with each active chat's preset and alerts the chats whose level it meets.
+    /// Judges `ev` with each active chat's rules and alerts the chats whose level it meets,
+    /// at most once per chat and token.
     pub async fn notify(&self, ev: &Evidence, stage: Stage) {
         let chats = match self.store.active_chats().await {
             Ok(c) => c,
             Err(e) => return tracing::warn!(error = %e, "active chats"),
         };
-        let mut by_preset: HashMap<Preset, Vetting> = HashMap::new();
+        let mut by_rules: HashMap<(Preset, bool), Vetting> = HashMap::new();
         for chat in chats {
-            let v = by_preset.entry(chat.preset).or_insert_with(|| judge(ev, stage, &Rules::preset(chat.preset)));
-            if chat.wants(v.decision.action)
-                && let Err(e) = send_card(&self.bot, ChatId(chat.chat_id), v, true).await
-            {
-                tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed");
+            let v = by_rules.entry((chat.preset, chat.block_pumpfun)).or_insert_with(|| judge(ev, stage, &chat.rules()));
+            if !chat.wants(v.decision.action) {
+                continue;
+            }
+            match self.store.record_alert(chat.chat_id, &v.mint, v.decision.action.as_str()).await {
+                Ok(true) => {
+                    if let Err(e) = send_card(&self.bot, ChatId(chat.chat_id), v, true).await {
+                        tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed");
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %e, "record alert"),
             }
         }
+    }
+
+    /// The longest minimum token age any subscriber's preset asks for (minutes).
+    pub async fn max_min_age(&self) -> u32 {
+        self.store.active_chats().await.unwrap_or_default().iter().map(|c| c.rules().min_age_minutes).max().unwrap_or(0)
     }
 }
 
@@ -150,6 +163,9 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
             ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
             ctx.store.set_chat_min_action(chat.0, level).await.map_err(internal)?;
         }
+    } else if let Some(v) = data.strip_prefix("pumpfun:") {
+        ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
+        ctx.store.set_chat_block_pumpfun(chat.0, v == "hide").await.map_err(internal)?;
     } else if let Some(mint) = data.strip_prefix("vett:") {
         return vett_mint(&bot, chat, mint, &ctx).await;
     } else {
@@ -168,49 +184,64 @@ async fn vett_command(bot: &Bot, chat: ChatId, arg: &str, ctx: &BotCtx) -> Respo
     if solana_sdk::pubkey::Pubkey::from_str(arg).is_ok() {
         return vett_mint(bot, chat, arg, ctx).await;
     }
-    // Ticker: resolve through CoinGecko pool search, deepest pool per token, exact symbol matches first.
+    // Ticker: resolve through CoinGecko pool search. Rank by real trading (24h volume), not liquidity:
+    // copycats often park large fake liquidity in a pool nobody trades. CoinGecko-listed tokens go first.
     let query = arg.trim_start_matches('$');
     let found = match ctx.engine.cg.search_pools(query, Some(NETWORK)).await {
         Ok(r) => r,
         Err(e) => return reply(bot, chat, format!("Search failed: {}", html_escape(&e.to_string())), None).await,
     };
-    let mut best: HashMap<String, (String, f64, String)> = HashMap::new();
+    struct Cand {
+        mint: String,
+        symbol: String,
+        listed: bool,
+        volume_24h: f64,
+        liquidity: f64,
+    }
+    let mut by_mint: HashMap<String, Cand> = HashMap::new();
     for p in &found.body.data {
         let Some(base_id) = p.rel_id("base_token") else { continue };
         let mint = vett_core::coingecko::types::split_id(base_id).1.to_string();
-        let symbol = found
-            .body
-            .included(base_id)
-            .and_then(|t| t.attributes.get("symbol").and_then(|s| s.as_str()).map(str::to_string))
+        let base = found.body.included(base_id).map(|t| &t.attributes);
+        let symbol = base
+            .and_then(|a| a.get("symbol").and_then(|s| s.as_str()).map(str::to_string))
             .unwrap_or_else(|| p.attributes.name.split(" / ").next().unwrap_or("?").to_string());
-        let reserve = num(p.attributes.reserve_in_usd.as_ref()).unwrap_or(0.0);
-        let dex = p.rel_id("dex").unwrap_or("?").to_string();
-        let e = best.entry(mint).or_insert((symbol.clone(), reserve, dex.clone()));
-        if reserve > e.1 {
-            *e = (symbol, reserve, dex);
-        }
+        let listed = base.and_then(|a| a.get("coingecko_coin_id")).is_some_and(|v| v.is_string());
+        let c = by_mint.entry(mint.clone()).or_insert(Cand { mint, symbol, listed, volume_24h: 0.0, liquidity: 0.0 });
+        c.volume_24h += num(p.attributes.volume_usd.h24.as_ref()).unwrap_or(0.0);
+        c.liquidity = c.liquidity.max(num(p.attributes.reserve_in_usd.as_ref()).unwrap_or(0.0));
     }
-    let mut cands: Vec<(String, String, f64, String)> = best.into_iter().map(|(m, (s, r, d))| (m, s, r, d)).collect();
-    let exact: Vec<_> = cands.iter().filter(|c| c.1.eq_ignore_ascii_case(query)).cloned().collect();
-    if !exact.is_empty() {
-        cands = exact;
+    let mut cands: Vec<Cand> = by_mint.into_values().collect();
+    if cands.iter().any(|c| c.symbol.eq_ignore_ascii_case(query)) {
+        cands.retain(|c| c.symbol.eq_ignore_ascii_case(query));
     }
-    cands.sort_by(|a, b| b.2.total_cmp(&a.2));
+    cands.sort_by(|a, b| b.listed.cmp(&a.listed).then(b.volume_24h.total_cmp(&a.volume_24h)));
     match cands.len() {
         0 => reply(bot, chat, format!("No Solana pools found for <b>{}</b>.", html_escape(query)), None).await,
-        1 => vett_mint(bot, chat, &cands[0].0, ctx).await,
+        1 => vett_mint(bot, chat, &cands[0].mint, ctx).await,
         _ => {
             let rows: Vec<Vec<InlineKeyboardButton>> = cands
                 .iter()
                 .take(6)
-                .map(|(mint, sym, res, dex)| {
-                    vec![InlineKeyboardButton::callback(format!("{sym} · ${} · {dex}", short_usd(*res)), format!("vett:{mint}"))]
+                .map(|c| {
+                    let label = format!(
+                        "{}{} · vol ${} · liq ${} · {}",
+                        if c.listed { "✓ " } else { "" },
+                        c.symbol,
+                        short_usd(c.volume_24h),
+                        short_usd(c.liquidity),
+                        short_mint(&c.mint)
+                    );
+                    vec![InlineKeyboardButton::callback(label, format!("vett:{}", c.mint))]
                 })
                 .collect();
             reply(
                 bot,
                 chat,
-                format!("Several tokens match <b>{}</b>. Which one?", html_escape(query)),
+                format!(
+                    "Several tokens are called <b>{}</b>. Ranked by 24h trading volume; ✓ = listed on CoinGecko. Which one?",
+                    html_escape(query)
+                ),
                 Some(InlineKeyboardMarkup::new(rows)),
             )
             .await
@@ -218,10 +249,14 @@ async fn vett_command(bot: &Bot, chat: ChatId, arg: &str, ctx: &BotCtx) -> Respo
     }
 }
 
+fn short_mint(m: &str) -> String {
+    if m.len() > 10 { format!("{}…{}", &m[..4], &m[m.len() - 4..]) } else { m.to_string() }
+}
+
 async fn vett_mint(bot: &Bot, chat: ChatId, mint: &str, ctx: &BotCtx) -> ResponseResult<()> {
-    let preset = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.preset).unwrap_or(Preset::Balanced);
+    let rules = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.rules()).unwrap_or_default();
     bot.send_chat_action(chat, teloxide::types::ChatAction::Typing).await.ok();
-    match ctx.engine.vet(mint, None, &Rules::preset(preset), VetOpts::default()).await {
+    match ctx.engine.vet(mint, None, &rules, VetOpts::default()).await {
         Ok(v) => send_card(bot, chat, &v, false).await,
         Err(e) => reply(bot, chat, format!("Couldn't vet <code>{}</code>: {}", html_escape(mint), html_escape(&e.to_string())), None).await,
     }
@@ -306,13 +341,13 @@ async fn status_text(ctx: &BotCtx) -> String {
     s
 }
 
-const PRESET_HELP: &str = "• <b>Degen</b>: liquidity ≥ $3k, top-10 ≤ 60%, buy at score 60\n\
-• <b>Balanced</b>: liquidity ≥ $8k, top-10 ≤ 45%, dev ≤ 8%, buy at 75\n\
-• <b>Strict</b>: liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, buy at 85\n\
-All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns.";
+const PRESET_HELP: &str = "• <b>Degen</b>: liquidity ≥ $3k, top-10 ≤ 60%, at least 5 min old, buy at score 60\n\
+• <b>Balanced</b>: liquidity ≥ $8k, top-10 ≤ 45%, dev ≤ 8%, at least 15 min old, buy at 75\n\
+• <b>Strict</b>: liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, at least 1 h old, GeckoTerminal trust score ≥ 50, buy at 85\n\
+All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns. You can also hide pump.fun launches.";
 
 fn rules_text(p: &ChatPrefs) -> String {
-    let r = Rules::preset(p.preset);
+    let r = p.rules();
     format!(
         "<b>Your rules</b> ({} preset, {} alerts{})\n\
          • mint & freeze authority revoked: required\n\
@@ -320,7 +355,9 @@ fn rules_text(p: &ChatPrefs) -> String {
          • top-10 holders ≤ {:.0}%\n\
          • developer holding ≤ {:.0}%\n\
          • ≥ {} trades in the last hour\n\
-         • vetted once the token is {} min old\n\
+         • token at least {} min old\n\
+         • GeckoTerminal trust score ≥ {:.0} ({})\n\
+         • pump.fun launches: {}\n\
          • buy-eligible at score ≥ {}",
         preset_name(p.preset),
         level_name(&p.min_action),
@@ -330,6 +367,9 @@ fn rules_text(p: &ChatPrefs) -> String {
         r.max_dev_holding_pct,
         r.min_tx_1h,
         r.min_age_minutes,
+        r.min_gt_score,
+        if r.gt_score_hard { "required" } else { "warning only" },
+        if r.block_pumpfun { "hidden" } else { "shown" },
         r.min_buy_score
     )
 }
@@ -345,6 +385,10 @@ fn rules_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
         vec![
             InlineKeyboardButton::callback(mark(p.min_action == "buy", "Buy alerts only"), "level:buy"),
             InlineKeyboardButton::callback(mark(p.min_action == "watch", "Buy + watch"), "level:watch"),
+        ],
+        vec![
+            InlineKeyboardButton::callback(mark(!p.block_pumpfun, "Show pump.fun"), "pumpfun:show"),
+            InlineKeyboardButton::callback(mark(p.block_pumpfun, "Hide pump.fun"), "pumpfun:hide"),
         ],
     ])
 }

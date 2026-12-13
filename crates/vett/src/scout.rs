@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::Result;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
-use vett_core::engine::{Action, Engine, Preset, Rules, VetOpts, Vetting, judge};
+use vett_core::engine::{Action, Engine, Preset, Rules, Stage, VetOpts, Vetting, judge};
 use vett_core::facts::links;
 
 use crate::bot::Notifier;
@@ -165,6 +165,18 @@ impl Scout {
                         print_alert(&v, &t.source);
                         if let Some(n) = &self.notifier {
                             n.notify(&ev, stage).await;
+                            // Stricter subscribers wait for an older token: take one more look then,
+                            // unless the token already failed a hard check.
+                            let wait = n.max_min_age().await as i64 * 60;
+                            let created = self.store.pool_created(&t.mint).await.ok().flatten();
+                            if stage == Stage::Full
+                                && let Some(created) = created
+                                && created + wait > now()
+                                && v.decision.row != 1
+                                && let Ok(true) = self.store.requeue_once(&t.mint, created + wait).await
+                            {
+                                tracing::info!(mint = %t.mint, in_min = (created + wait - now()) / 60, "second look queued");
+                            }
                         }
                     }
                     Err(e) => {

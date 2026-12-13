@@ -70,6 +70,8 @@ pub fn run_checks(ev: &Evidence, rules: &Rules) -> Vec<CheckResult> {
     sellability(&mut c);
     wash(&mut c, rules);
     gt_score(&mut c, rules);
+    token_age(&mut c, rules);
+    pumpfun(&mut c, rules);
     nsfw(&mut c, rules);
     judgments(&mut c);
     launchpad(&mut c);
@@ -85,21 +87,21 @@ fn authorities(c: &mut Ctx, rules: &Rules) {
     for (id, label, key_rpc, key_cg, points, required, what) in [
         (
             "mint_authority",
-            "Mint authority",
+            "Mint authority (new supply)",
             "mint.mint_authority",
             "cg.mint_authority",
             -35,
             rules.require_mint_revoked,
-            "mint new supply",
+            "create new tokens and dilute holders",
         ),
         (
             "freeze_authority",
-            "Freeze authority",
+            "Freeze authority (holder accounts)",
             "mint.freeze_authority",
             "cg.freeze_authority",
             -20,
             rules.require_freeze_revoked,
-            "freeze holder accounts",
+            "freeze any holder's tokens so they can't sell",
         ),
     ] {
         let onchain =
@@ -111,13 +113,29 @@ fn authorities(c: &mut Ctx, rules: &Rules) {
         match (onchain, cg_flag.as_deref()) {
             (Some(Some(auth)), cg) => {
                 let note = if cg == Some("no") { " (CoinGecko reports it revoked; the chain says otherwise)" } else { "" };
-                c.push(id, label, Status::Fail, points, required, format!("Live: {auth} can still {what}.{note}"), &[key_rpc]);
+                c.push(
+                    id,
+                    label,
+                    Status::Fail,
+                    points,
+                    required,
+                    format!("Still active: {} can {what}.{note}", short_addr(&auth)),
+                    &[key_rpc],
+                );
             }
-            (Some(None), _) => c.push(id, label, Status::Pass, 0, false, "Revoked onchain.", &[key_rpc]),
+            (Some(None), _) => c.push(id, label, Status::Pass, 0, false, format!("Revoked onchain: nobody can {what}."), &[key_rpc]),
             (None, Some("yes")) => {
-                c.push(id, label, Status::Fail, points, required, format!("CoinGecko reports a live authority that can {what}."), &[key_cg])
+                c.push(id, label, Status::Fail, points, required, format!("Still active (CoinGecko): someone can {what}."), &[key_cg])
             }
-            (None, Some("no")) => c.push(id, label, Status::Pass, 0, false, "Revoked (CoinGecko; onchain read unavailable).", &[key_cg]),
+            (None, Some("no")) => c.push(
+                id,
+                label,
+                Status::Pass,
+                0,
+                false,
+                format!("Revoked (CoinGecko; onchain read unavailable): nobody can {what}."),
+                &[key_cg],
+            ),
             _ => c.push(id, label, Status::Unknown, 0, false, "Not readable yet.", &[key_cg]),
         }
     }
@@ -143,13 +161,19 @@ fn liquidity(c: &mut Ctx, rules: &Rules) {
             Status::Fail,
             -15,
             true,
-            format!("${r:.0} is below your ${:.0} minimum.", rules.min_liquidity_usd),
+            format!("{} is below your {} minimum.", fmt_usd(r), fmt_usd(rules.min_liquidity_usd)),
             k,
         ),
-        Some(r) if r < rules.min_liquidity_usd * 2.0 => {
-            c.push("liquidity", "Pool liquidity", Status::Warn, -6, false, format!("${r:.0}: thin, a small sell moves the price."), k)
-        }
-        Some(r) => c.push("liquidity", "Pool liquidity", Status::Pass, 0, false, format!("${r:.0}."), k),
+        Some(r) if r < rules.min_liquidity_usd * 2.0 => c.push(
+            "liquidity",
+            "Pool liquidity",
+            Status::Warn,
+            -6,
+            false,
+            format!("{}: thin, a small sell moves the price.", fmt_usd(r)),
+            k,
+        ),
+        Some(r) => c.push("liquidity", "Pool liquidity", Status::Pass, 0, false, format!("{}.", fmt_usd(r)), k),
     }
 }
 
@@ -172,7 +196,7 @@ fn lp_removal(c: &mut Ctx) {
         return;
     };
     let share = if removed + reserve > 0.0 { removed / (removed + reserve) } else { 0.0 };
-    let detail = format!("${removed:.0} removed, {:.0}% of peak liquidity.", share * 100.0);
+    let detail = format!("{} removed, {:.0}% of peak liquidity.", fmt_usd(removed), share * 100.0);
     match share {
         s if s > 0.5 => c.push("lp_removal", "Liquidity removed", Status::Fail, -30, true, detail, k),
         s if s > 0.2 => c.push("lp_removal", "Liquidity removed", Status::Warn, -10, false, detail, k),
@@ -301,14 +325,77 @@ fn wash(c: &mut Ctx, rules: &Rules) {
 }
 
 fn gt_score(c: &mut Ctx, rules: &Rules) {
+    const L: &str = "GeckoTerminal trust score";
+    const WHAT: &str = "GeckoTerminal's 0-100 rating of the pool, its trading, holders and token info";
     let k = &["token.gt_score"];
     match c.ev.info.as_ref().and_then(|i| i.gt_score) {
-        None => c.push("gt_score", "GT Score", Status::Unknown, 0, false, "Not scored yet (common for new tokens).", k),
+        None => c.push("gt_score", L, Status::Unknown, 0, false, format!("Not rated yet (common for new tokens). It's {WHAT}."), k),
         Some(s) if s < rules.min_gt_score => {
-            c.push("gt_score", "GT Score", Status::Warn, -5, false, format!("{s:.0} (want {:.0}).", rules.min_gt_score), k)
+            let status = if rules.gt_score_hard { Status::Fail } else { Status::Warn };
+            c.push(
+                "gt_score",
+                L,
+                status,
+                -5,
+                rules.gt_score_hard,
+                format!("{s:.0}/100, below your {:.0}. It's {WHAT}.", rules.min_gt_score),
+                k,
+            )
         }
-        Some(s) => c.push("gt_score", "GT Score", Status::Pass, 0, false, format!("{s:.0}."), k),
+        Some(s) => c.push("gt_score", L, Status::Pass, 0, false, format!("{s:.0}/100."), k),
     }
+}
+
+/// Tokens younger than the rules' minimum age are dropped: early pools are where most rugs happen.
+fn token_age(c: &mut Ctx, rules: &Rules) {
+    let k = &["pool.age_minutes"];
+    if let Some(age) = c.ev.facts.value::<i64>("pool.age_minutes") {
+        let min = rules.min_age_minutes as i64;
+        if age < min {
+            c.push("age", "Pool age", Status::Fail, -10, true, format!("{age} min old; your rules wait until {min} min."), k);
+        } else {
+            c.push("age", "Pool age", Status::Pass, 0, false, format!("{} old.", age_text(age)), k);
+        }
+    }
+}
+
+/// pump.fun launch: mint suffix, launchpad category, or a pump.fun / PumpSwap pool.
+pub fn is_pumpfun(ev: &Evidence) -> bool {
+    ev.mint.ends_with("pump")
+        || ev.info.as_ref().is_some_and(|i| {
+            i.gt_category_ids.iter().any(|c| c == "pump-fun") || i.categories.iter().any(|c| c.eq_ignore_ascii_case("pump fun"))
+        })
+        || matches!(ev.dex.as_deref(), Some("pump-fun" | "pumpswap"))
+}
+
+fn pumpfun(c: &mut Ctx, rules: &Rules) {
+    if rules.block_pumpfun && is_pumpfun(c.ev) {
+        c.push("pumpfun", "pump.fun launch", Status::Fail, 0, true, "Launched on pump.fun, which you filter out.", &["pool.dex"]);
+    }
+}
+
+pub fn fmt_usd(v: f64) -> String {
+    if v >= 1e6 {
+        format!("${:.1}M", v / 1e6)
+    } else if v >= 1e3 {
+        format!("${:.1}k", v / 1e3)
+    } else {
+        format!("${v:.0}")
+    }
+}
+
+fn age_text(min: i64) -> String {
+    if min < 120 {
+        format!("{min} min")
+    } else if min < 48 * 60 {
+        format!("{} h", min / 60)
+    } else {
+        format!("{} days", min / 1440)
+    }
+}
+
+fn short_addr(a: &str) -> String {
+    if a.len() > 12 { format!("{}…{}", &a[..4], &a[a.len() - 4..]) } else { a.to_string() }
 }
 
 fn nsfw(c: &mut Ctx, rules: &Rules) {
@@ -369,5 +456,43 @@ fn launchpad(c: &mut Ctx) {
     if let Some(graduated) = c.ev.facts.value::<bool>("token.launchpad_graduated") {
         let detail = if graduated { "Graduated from its launchpad to a DEX pool." } else { "Still on its launchpad bonding curve." };
         c.push("launchpad", "Launchpad", Status::Info, 0, false, detail, &["token.launchpad_graduated"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::rules::Preset;
+    use crate::facts::{Source, SourceKind, Unit};
+
+    fn ev(mint: &str, age_min: i64) -> Evidence {
+        let mut e = Evidence::new(mint);
+        e.facts.add("pool.age_minutes", age_min, Source::new(SourceKind::Coingecko, "t", "u"), Some(Unit::Count));
+        e
+    }
+
+    #[test]
+    fn strict_drops_young_tokens_balanced_does_not() {
+        let e = ev("Mint1111", 20);
+        let strict = run_checks(&e, &Rules::preset(Preset::Strict));
+        assert!(strict.iter().any(|c| c.id == "age" && c.hard));
+        let balanced = run_checks(&e, &Rules::preset(Preset::Balanced));
+        assert!(balanced.iter().any(|c| c.id == "age" && c.status == Status::Pass));
+    }
+
+    #[test]
+    fn pumpfun_filter_is_opt_in() {
+        let e = ev("8J69rbLTzWWgUJziFY8jeu5tDwEPBwUz4pKBMr5rpump", 600);
+        let mut r = Rules::preset(Preset::Balanced);
+        assert!(!run_checks(&e, &r).iter().any(|c| c.id == "pumpfun"));
+        r.block_pumpfun = true;
+        assert!(run_checks(&e, &r).iter().any(|c| c.id == "pumpfun" && c.hard));
+    }
+
+    #[test]
+    fn usd_formatting() {
+        assert_eq!(fmt_usd(1_721_876.0), "$1.7M");
+        assert_eq!(fmt_usd(28_308.0), "$28.3k");
+        assert_eq!(fmt_usd(284.0), "$284");
     }
 }

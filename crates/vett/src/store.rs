@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use vett_core::engine::{Action, Preset, Vetting};
+use vett_core::engine::{Action, Preset, Rules, Vetting};
 
 #[derive(Clone)]
 pub struct Store {
@@ -46,9 +46,17 @@ pub struct ChatPrefs {
     /// "buy" (buy alerts only) or "watch" (buy + watch).
     pub min_action: String,
     pub active: bool,
+    pub block_pumpfun: bool,
 }
 
 impl ChatPrefs {
+    /// The chat's preset plus its own toggles.
+    pub fn rules(&self) -> Rules {
+        let mut r = Rules::preset(self.preset);
+        r.block_pumpfun = self.block_pumpfun;
+        r
+    }
+
     pub fn wants(&self, action: Action) -> bool {
         match action {
             Action::Buy => true,
@@ -200,6 +208,7 @@ impl Store {
             preset: r.get::<String, _>("preset").parse().unwrap_or(Preset::Balanced),
             min_action: r.get("min_action"),
             active: r.get::<i64, _>("active") == 1,
+            block_pumpfun: r.get::<i64, _>("block_pumpfun") == 1,
         }
     }
 
@@ -214,7 +223,7 @@ impl Store {
     }
 
     pub async fn chat(&self, chat_id: i64) -> Result<Option<ChatPrefs>> {
-        let r = sqlx::query("SELECT chat_id, preset, min_action, active FROM chats WHERE chat_id = ?")
+        let r = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun FROM chats WHERE chat_id = ?")
             .bind(chat_id)
             .fetch_optional(&self.pool)
             .await?;
@@ -237,14 +246,52 @@ impl Store {
         Ok(())
     }
 
+    pub async fn set_chat_block_pumpfun(&self, chat_id: i64, on: bool) -> Result<()> {
+        sqlx::query("UPDATE chats SET block_pumpfun = ? WHERE chat_id = ?").bind(on as i64).bind(chat_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Records an alert; false if this chat was already alerted about this token.
+    pub async fn record_alert(&self, chat_id: i64, mint: &str, action: &str) -> Result<bool> {
+        let r = sqlx::query("INSERT OR IGNORE INTO alerts (chat_id, mint, action, sent_at) VALUES (?, ?, ?, ?)")
+            .bind(chat_id)
+            .bind(mint)
+            .bind(action)
+            .bind(now())
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Queues a second look at `due_at` for tokens vetted only once so far. Returns whether it was queued.
+    pub async fn requeue_once(&self, mint: &str, due_at: i64) -> Result<bool> {
+        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes = 0")
+            .bind(due_at)
+            .bind(mint)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    pub async fn pool_created(&self, mint: &str) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar::<_, Option<i64>>("SELECT pool_created FROM tokens WHERE mint = ?")
+            .bind(mint)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten())
+    }
+
     /// Deletes everything stored about a chat. Returns whether a record existed.
     pub async fn forget_chat(&self, chat_id: i64) -> Result<bool> {
+        sqlx::query("DELETE FROM alerts WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
         let r = sqlx::query("DELETE FROM chats WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
         Ok(r.rows_affected() > 0)
     }
 
     pub async fn active_chats(&self) -> Result<Vec<ChatPrefs>> {
-        let rows = sqlx::query("SELECT chat_id, preset, min_action, active FROM chats WHERE active = 1").fetch_all(&self.pool).await?;
+        let rows = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun FROM chats WHERE active = 1")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.iter().map(Self::chat_from_row).collect())
     }
 }
@@ -275,6 +322,9 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].pool_address.as_deref(), Some("P"));
         assert_eq!(due[0].source, "manual");
+        s.mark_vetted("M").await.unwrap();
+        assert!(s.requeue_once("M", now() - 1).await.unwrap());
+        assert!(!s.requeue_once("M", now() - 1).await.unwrap(), "only one second pass");
         s.mark_error("M", "boom", -10, 2).await.unwrap();
         assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
         s.mark_error("M", "boom", -10, 2).await.unwrap();
@@ -294,6 +344,10 @@ mod tests {
         let c = s.chat(42).await.unwrap().unwrap();
         assert_eq!(c.preset, Preset::Strict);
         assert!(c.wants(Action::Watch));
+        s.set_chat_block_pumpfun(42, true).await.unwrap();
+        assert!(s.chat(42).await.unwrap().unwrap().rules().block_pumpfun);
+        assert!(s.record_alert(42, "M", "buy").await.unwrap());
+        assert!(!s.record_alert(42, "M", "buy").await.unwrap(), "one alert per token");
         s.unsubscribe_chat(42).await.unwrap();
         assert!(s.active_chats().await.unwrap().is_empty());
         assert!(s.forget_chat(42).await.unwrap());
