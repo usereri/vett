@@ -70,6 +70,7 @@ pub fn run_checks(ev: &Evidence, rules: &Rules) -> Vec<CheckResult> {
     sellability(&mut c);
     wash(&mut c, rules);
     dust(&mut c, rules);
+    early_cashout(&mut c);
     gt_score(&mut c, rules);
     token_age(&mut c, rules);
     pumpfun(&mut c, rules);
@@ -347,6 +348,42 @@ fn dust(c: &mut Ctx, rules: &Rules) {
             }
         }
         _ => c.push("dust", L, Status::Unknown, 0, false, "Too few buys to judge.", k),
+    }
+}
+
+/// Warn when early holders sold at least this share of supply...
+const EARLY_SOLD_PCT_SUPPLY: f64 = 10.0;
+/// ...or took out at least this much USD relative to the pool's liquidity now.
+const EARLY_SOLD_VS_LIQUIDITY_PCT: f64 = 50.0;
+/// The liquidity comparison only counts once at least this much USD was taken out.
+const EARLY_MIN_USD: f64 = 1_000.0;
+
+/// Warning only, until the report card shows whether flagged alerts do worse.
+fn early_cashout(c: &mut Ctx) {
+    const L: &str = "Early holders cashed out";
+    let k = &["early.wallets", "early.sold_usd", "early.sold_pct_supply", "early.sold_vs_liquidity_pct"];
+    let Some(e) = &c.ev.early_selling else {
+        return c.push("early_cashout", L, Status::Unknown, 0, false, "No top-trader data.", k);
+    };
+    let pct = c.ev.facts.value::<f64>("early.sold_pct_supply");
+    let vs_liq = c.ev.facts.value::<f64>("early.sold_vs_liquidity_pct");
+    if e.wallets == 0 {
+        return c.push("early_cashout", L, Status::Pass, 0, false, "No top trader sold more than it bought on a DEX.", k);
+    }
+    // Against an almost empty pool any sale looks huge: compare only real money.
+    let vs_liq = vs_liq.filter(|_| e.usd >= EARLY_MIN_USD);
+    let pct_text = pct.map(|p| format!(", {p:.1}% of supply")).unwrap_or_default();
+    let liq_text = vs_liq.map(|r| format!(" ({:.1}× the pool's liquidity)", r / 100.0)).unwrap_or_default();
+    let detail = format!(
+        "{} top trader{} sold tokens bought before the pool opened (bonding curve, allocation or transfer){pct_text}, for {}{liq_text}.",
+        e.wallets,
+        if e.wallets == 1 { "" } else { "s" },
+        fmt_usd(e.usd)
+    );
+    if pct.is_some_and(|p| p >= EARLY_SOLD_PCT_SUPPLY) || vs_liq.is_some_and(|r| r >= EARLY_SOLD_VS_LIQUIDITY_PCT) {
+        c.push("early_cashout", L, Status::Warn, -10, false, detail, k);
+    } else {
+        c.push("early_cashout", L, Status::Pass, 0, false, detail, k);
     }
 }
 

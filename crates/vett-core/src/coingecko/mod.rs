@@ -294,6 +294,21 @@ impl CoinGecko {
         .await
     }
 
+    /// Analyst+. Top traders by realized profit: the wallets that cashed out most.
+    pub async fn top_traders(
+        &self,
+        network: &str,
+        token: &str,
+        traders: u32,
+    ) -> Result<CgResponse<JsonApi<Resource<TopTradersAttributes>>>, CgError> {
+        self.get(
+            &format!("/onchain/networks/{network}/tokens/{token}/top_traders"),
+            &[("traders", traders.to_string().as_str()), ("sort", "realized_pnl_usd_desc")],
+            Some(Duration::from_secs(120)),
+        )
+        .await
+    }
+
     /// Price guard reference. Works keyless via the public API too.
     pub async fn onchain_token_price(
         &self,

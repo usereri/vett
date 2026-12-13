@@ -7,6 +7,7 @@
 
 pub mod checks;
 pub mod decide;
+pub mod early;
 pub mod gather;
 pub mod rules;
 pub mod trades;

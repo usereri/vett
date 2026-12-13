@@ -1,5 +1,6 @@
 //! Evidence gathering: CoinGecko + Solana RPC + Jev, every value recorded as a Fact.
 
+use super::early::{EarlySelling, early_selling};
 use super::trades::{TradeStats, analyze};
 use crate::coingecko::types::{
     LiquidityEventAttributes, LiquidityKind, PoolAttributes, TokenInfoAttributes, TopHolder, TradeAttributes, num,
@@ -34,6 +35,8 @@ pub struct Evidence {
     /// CoinGecko doesn't track liquidity events for this DEX (e.g. Raydium AMM v4).
     pub lp_untracked: bool,
     pub top_holders: Option<Vec<TopHolder>>,
+    /// Tokens top traders sold beyond their DEX buys (Analyst+).
+    pub early_selling: Option<EarlySelling>,
     /// Top-10 share excluding pool vaults, from top holders (preferred) or CoinGecko distribution.
     pub top10_pct: Option<f64>,
     pub top10_source: Option<&'static str>,
@@ -180,6 +183,7 @@ impl Evidence {
             }
         };
         let holders_f = async { if analyst { Some(cg.top_holders(NETWORK, &mint, 20).await) } else { None } };
+        let traders_f = async { if analyst { Some(cg.top_traders(NETWORK, &mint, 50).await) } else { None } };
         let rpc_f = async {
             let mut fs = FactSet::new();
             let r = inspect_mint(rpc, &mint, Some(&mut fs)).await;
@@ -191,7 +195,8 @@ impl Evidence {
                 _ => None,
             }
         };
-        let (trades, lp, holders, (onchain, rpc_facts), jev_res) = tokio::join!(trades_f, lp_f, holders_f, rpc_f, jev_f);
+        let (trades, lp, holders, traders, (onchain, rpc_facts), jev_res) =
+            tokio::join!(trades_f, lp_f, holders_f, traders_f, rpc_f, jev_f);
 
         // Onchain mint facts (copied so ids stay in this evidence's sequence).
         match onchain {
@@ -265,6 +270,32 @@ impl Evidence {
                 self.top_holders = Some(list);
             }
             Some(Err(e)) => self.errors.push(format!("top holders: {e}")),
+            None => {}
+        }
+
+        match traders {
+            Some(Ok(r)) => {
+                let mut exclude: Vec<&str> = POOL_AUTHORITIES.to_vec();
+                if let Some(p) = pool.as_deref() {
+                    exclude.push(p);
+                }
+                let e = early_selling(&r.body.data.attributes.traders, &exclude);
+                let src = cg_source("GeckoTerminal top traders", links::gt_token(NETWORK, &mint), &r);
+                let f = &mut self.facts;
+                f.add("early.wallets", e.wallets, src.clone(), Some(Unit::Count));
+                f.add("early.sold_usd", e.usd.round(), src.clone(), Some(Unit::Usd));
+                if let Some(m) = &self.onchain {
+                    let supply = m.state.supply as f64 / 10f64.powi(m.state.decimals as i32);
+                    if supply > 0.0 {
+                        f.add("early.sold_pct_supply", (e.tokens / supply * 1000.0).round() / 10.0, src.clone(), Some(Unit::Pct));
+                    }
+                }
+                if let Some(liq) = f.value::<Option<f64>>("pool.reserve_usd").flatten().filter(|l| *l > 0.0) {
+                    f.add("early.sold_vs_liquidity_pct", (e.usd / liq * 100.0).round(), src, Some(Unit::Pct));
+                }
+                self.early_selling = Some(e);
+            }
+            Some(Err(e)) => self.errors.push(format!("top traders: {e}")),
             None => {}
         }
 

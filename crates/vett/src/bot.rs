@@ -450,6 +450,36 @@ fn outcome_change(r: &AlertReport, horizon: &str) -> Option<(f64, bool)> {
     }
 }
 
+/// Did alerts carrying the "early holders cashed out" warning do worse? Median change per
+/// horizon, flagged vs not, wherever both groups have a measurement.
+fn flag_comparison(rows: &[AlertReport]) -> String {
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let mut s = String::new();
+    for h in ["1h", "6h", "24h"] {
+        let group = |flag: bool| -> Vec<f64> {
+            rows.iter().filter(|r| r.early_flag == Some(flag)).filter_map(|r| outcome_change(r, h).map(|(c, _)| c)).collect()
+        };
+        let (yes, no) = (group(true), group(false));
+        if yes.is_empty() || no.is_empty() {
+            continue;
+        }
+        if s.is_empty() {
+            s.push_str("\"Early holders cashed out\" warning, median change:\n");
+        }
+        s.push_str(&format!(
+            "  {h}: flagged {} ({}) vs not flagged {} ({})\n",
+            pct_change(median(yes.clone())),
+            yes.len(),
+            pct_change(median(no.clone())),
+            no.len()
+        ));
+    }
+    s
+}
+
 fn report_card_text(rows: &[AlertReport]) -> String {
     if rows.is_empty() {
         return "<b>Your buy alerts, last 7 days</b>: none yet.".into();
@@ -478,21 +508,23 @@ fn report_card_text(rows: &[AlertReport]) -> String {
             pct_change(median)
         ));
     }
+    s.push_str(&flag_comparison(rows));
     let dropped = rows.iter().filter(|r| r.dropped).count();
     if dropped > 0 {
         s.push_str(&format!("Flagged \"no longer eligible\" by a follow-up: {dropped}\n"));
     }
-    s.push_str("Latest:\n");
+    s.push_str("Latest (⚠️ flagged by a follow-up, 💸 early holders cashed out):\n");
     for r in rows.iter().take(6) {
         let parts: Vec<String> = ["1h", "6h", "24h"]
             .iter()
             .filter_map(|h| outcome_change(r, h).map(|(c, p)| format!("{h} {}", if p { "LP pulled".into() } else { pct_change(c) })))
             .collect();
         s.push_str(&format!(
-            "• <a href=\"{}\">{}</a>{}: {}\n",
+            "• <a href=\"{}\">{}</a>{}{}: {}\n",
             links::gt_token(NETWORK, &r.mint),
             html_escape(r.symbol.as_deref().unwrap_or("?")),
             if r.dropped { " ⚠️" } else { "" },
+            if r.early_flag == Some(true) { " 💸" } else { "" },
             if parts.is_empty() { "not measured yet".to_string() } else { parts.join(" · ") }
         ));
     }
@@ -603,5 +635,31 @@ mod tests {
         assert_eq!(age_text(42), "42m");
         assert_eq!(age_text(300), "5h");
         assert_eq!(html_escape("a<b>&"), "a&lt;b&gt;&amp;");
+    }
+
+    fn alert(flag: Option<bool>, price_1h: f64, reserve_1h: f64) -> AlertReport {
+        AlertReport {
+            mint: "M".into(),
+            symbol: Some("S".into()),
+            price_usd: Some(1.0),
+            reserve_usd: Some(10_000.0),
+            dropped: false,
+            early_flag: flag,
+            outcomes: vec![("1h".into(), Some(price_1h), Some(reserve_1h))],
+        }
+    }
+
+    #[test]
+    fn report_card_compares_flagged_alerts() {
+        let rows = vec![
+            alert(Some(true), 0.5, 4_000.0),   // −50%
+            alert(Some(true), 0.0, 100.0),     // liquidity pulled: −100%
+            alert(Some(false), 1.2, 12_000.0), // +20%
+            alert(None, 3.0, 10_000.0),        // no data: in totals, not in the comparison
+        ];
+        let text = report_card_text(&rows);
+        assert!(text.contains("After 1h (4 measured): 2 up · 2 down (1 with liquidity pulled)"), "{text}");
+        assert!(text.contains("1h: flagged −50% (2) vs not flagged +20% (1)"), "{text}");
+        assert!(text.contains("💸"), "{text}");
     }
 }

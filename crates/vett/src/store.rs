@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use vett_core::engine::{Action, Preset, Rules, Vetting};
+use vett_core::engine::{Action, Preset, Rules, Status, Vetting};
 
 #[derive(Clone)]
 pub struct Store {
@@ -37,12 +37,19 @@ pub struct AlertReport {
     pub price_usd: Option<f64>,
     pub reserve_usd: Option<f64>,
     pub dropped: bool,
+    /// The alert carried the "early holders cashed out" warning (None: no data).
+    pub early_flag: Option<bool>,
     /// (horizon, price, liquidity)
     pub outcomes: Vec<(String, Option<f64>, Option<f64>)>,
 }
 
 fn price(v: &Vetting) -> Option<f64> {
     v.facts.value::<Option<f64>>("pool.price_usd").flatten()
+}
+
+/// Some(true) when the alert carried the "early holders cashed out" warning; None without data.
+fn early_flag(v: &Vetting) -> Option<bool> {
+    v.checks.iter().find(|c| c.id == "early_cashout" && c.status != Status::Unknown).map(|c| c.status == Status::Warn)
 }
 
 fn reserve(v: &Vetting) -> Option<f64> {
@@ -283,8 +290,8 @@ impl Store {
     /// alerted about this token.
     pub async fn record_alert(&self, chat_id: i64, v: &Vetting) -> Result<bool> {
         let r = sqlx::query(
-            "INSERT OR IGNORE INTO alerts (chat_id, mint, action, sent_at, symbol, pool_address, price_usd, reserve_usd) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO alerts (chat_id, mint, action, sent_at, symbol, pool_address, price_usd, reserve_usd, early_flag) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(chat_id)
         .bind(&v.mint)
@@ -294,6 +301,7 @@ impl Store {
         .bind(&v.pool_address)
         .bind(price(v))
         .bind(reserve(v))
+        .bind(early_flag(v))
         .execute(&self.pool)
         .await?;
         Ok(r.rows_affected() > 0)
@@ -326,7 +334,7 @@ impl Store {
     /// A WATCH alert turned BUY-ELIGIBLE: the buy alert becomes the chat's alert, priced now.
     pub async fn upgrade_alert(&self, chat_id: i64, v: &Vetting, message_id: Option<i32>) -> Result<()> {
         sqlx::query(
-            "UPDATE alerts SET action = 'buy', message_id = ?, sent_at = ?, symbol = ?, pool_address = ?, price_usd = ?, reserve_usd = ? \
+            "UPDATE alerts SET action = 'buy', message_id = ?, sent_at = ?, symbol = ?, pool_address = ?, price_usd = ?, reserve_usd = ?, early_flag = ? \
              WHERE chat_id = ? AND mint = ?",
         )
         .bind(message_id)
@@ -335,6 +343,7 @@ impl Store {
         .bind(&v.pool_address)
         .bind(price(v))
         .bind(reserve(v))
+        .bind(early_flag(v))
         .bind(chat_id)
         .bind(&v.mint)
         .execute(&self.pool)
@@ -412,7 +421,7 @@ impl Store {
     /// A chat's BUY alerts since `since` with their measured outcomes, newest first.
     pub async fn report_card(&self, chat_id: i64, since: i64) -> Result<Vec<AlertReport>> {
         let rows = sqlx::query(
-            "SELECT mint, symbol, price_usd, reserve_usd, action FROM alerts \
+            "SELECT mint, symbol, price_usd, reserve_usd, action, early_flag FROM alerts \
              WHERE chat_id = ? AND action IN ('buy', 'dropped') AND sent_at >= ? ORDER BY sent_at DESC",
         )
         .bind(chat_id)
@@ -433,6 +442,7 @@ impl Store {
                 price_usd: r.get("price_usd"),
                 reserve_usd: r.get("reserve_usd"),
                 dropped: r.get::<String, _>("action") == "dropped",
+                early_flag: r.get("early_flag"),
                 outcomes: outs.iter().map(|o| (o.get("horizon"), o.get("price_usd"), o.get("reserve_usd"))).collect(),
             });
         }

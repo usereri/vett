@@ -238,6 +238,26 @@ pub struct TopHoldersAttributes {
     pub holders: Vec<TopHolder>,
 }
 
+/// One wallet from `/top_traders`. Amounts are UI units; buys on the pump.fun bonding curve
+/// and transfers in are not counted as buys.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TopTrader {
+    pub address: String,
+    pub realized_pnl_usd: Option<String>,
+    pub total_buy_count: Option<u64>,
+    pub total_sell_count: Option<u64>,
+    pub total_buy_token_amount: Option<String>,
+    pub total_sell_token_amount: Option<String>,
+    pub total_buy_usd: Option<String>,
+    pub total_sell_usd: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TopTradersAttributes {
+    #[serde(default)]
+    pub traders: Vec<TopTrader>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct TokenPriceAttributes {
     #[serde(default)]
