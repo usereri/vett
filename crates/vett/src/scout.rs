@@ -132,8 +132,31 @@ impl Scout {
         }
     }
 
+    /// Baseline megafilter poll, plus one poll per subscriber rule set that waits longer than the
+    /// baseline (e.g. Strict's 1 h). Those polls ask only for pools already old enough, using the
+    /// subscriber's own thresholds, so a restart gives them candidates right away instead of after
+    /// the stream's tokens age.
     async fn poll_megafilter(&self) -> Result<()> {
-        let r = self.engine.cg.pools_megafilter(&self.cfg.rules.to_megafilter(NETWORK)).await?;
+        self.poll_one(&self.cfg.rules, "megafilter").await?;
+        if self.notifier.is_some() {
+            let mut seen = std::collections::HashSet::new();
+            for chat in self.store.active_chats().await? {
+                let rules = chat.rules();
+                if rules.min_age_minutes > self.cfg.rules.min_age_minutes && seen.insert((rules.preset, rules.block_pumpfun)) {
+                    self.poll_one(&rules, "megafilter_aged").await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll_one(&self, rules: &Rules, source: &'static str) -> Result<()> {
+        let mut params = rules.to_megafilter(NETWORK);
+        if source == "megafilter_aged" {
+            // Only pools that already meet this rule set's minimum age.
+            params.pool_created_hour_min = Some(rules.min_age_minutes as f64 / 60.0);
+        }
+        let r = self.engine.cg.pools_megafilter(&params).await?;
         let min_age = self.cfg.rules.min_age_minutes as i64 * 60;
         let mut queued = 0;
         for p in &r.body.data {
@@ -144,7 +167,7 @@ impl Scout {
                 mint: mint.to_string(),
                 symbol: p.attributes.name.split(" / ").next().map(str::to_string),
                 name: None,
-                source: "megafilter",
+                source,
                 pool_address: Some(p.attributes.address.clone()),
                 pool_created: created,
                 due_at: created.map(|c| (c + min_age).max(now())).unwrap_or_else(now),
@@ -153,7 +176,7 @@ impl Scout {
                 queued += 1;
             }
         }
-        tracing::info!(returned = r.body.data.len(), queued, "megafilter poll");
+        tracing::info!(preset = ?rules.preset, %source, returned = r.body.data.len(), queued, "megafilter poll");
         Ok(())
     }
 
