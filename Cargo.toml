@@ -11,6 +11,7 @@ rust-version = "1.89"
 
 [workspace.dependencies]
 vett-core = { path = "crates/vett-core" }
+aes-gcm = "0.10"
 anyhow = "1"
 base64 = "0.22"
 bs58 = "0.5"

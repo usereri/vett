@@ -14,6 +14,8 @@ use vett_core::coingecko::types::num;
 use vett_core::engine::{Action, Engine, Evidence, Preset, Stage, Status, VetOpts, Vetting, judge};
 use vett_core::facts::links;
 
+use crate::autopilot::Autopilot;
+use crate::bot_autopilot;
 use crate::registry::Registry;
 use crate::store::{AlertReport, AlertRow, ChatPrefs, Store, now};
 
@@ -30,6 +32,12 @@ pub enum Command {
     Vett(String),
     #[command(description = "scout stats and onchain track record")]
     Status,
+    #[command(description = "agent wallet that buys your BUY alerts (private chat)")]
+    Autopilot,
+    #[command(description = "sell an Autopilot position: /sell <ticker, mint or all>")]
+    Sell(String),
+    #[command(description = "send SOL out of your agent wallet: /withdraw <address> [amount]")]
+    Withdraw(String),
     #[command(description = "pause alerts")]
     Stop,
     #[command(description = "delete everything stored about this chat")]
@@ -42,6 +50,7 @@ pub struct BotCtx {
     pub engine: Engine,
     pub store: Store,
     pub registry: Option<Registry>,
+    pub autopilot: Option<Arc<Autopilot>>,
 }
 
 /// Sends scout alerts to subscribed chats.
@@ -49,6 +58,7 @@ pub struct BotCtx {
 pub struct Notifier {
     pub bot: Bot,
     pub store: Store,
+    pub autopilot: Option<Arc<Autopilot>>,
 }
 
 impl Notifier {
@@ -92,6 +102,9 @@ impl Notifier {
                         };
                         delete_quietly(&self.bot, id, a.message_id).await;
                         let _ = self.store.upgrade_alert(chat.chat_id, v, msg).await;
+                        if let Some(ap) = &self.autopilot {
+                            bot_autopilot::spawn_buy(ap.clone(), self.bot.clone(), id, msg, v.clone());
+                        }
                         open = true;
                         tracing::info!(chat = chat.chat_id, mint = %v.mint, "watch upgraded to buy");
                     }
@@ -119,6 +132,11 @@ impl Notifier {
                         Ok(m) => {
                             let _ = self.store.set_alert_message(chat.chat_id, &v.mint, m.id.0).await;
                             open = true;
+                            if action == Action::Buy
+                                && let Some(ap) = &self.autopilot
+                            {
+                                bot_autopilot::spawn_buy(ap.clone(), self.bot.clone(), id, Some(m.id.0), v.clone());
+                            }
                         }
                         Err(e) => tracing::warn!(chat = chat.chat_id, error = %e, "alert send failed"),
                     },
@@ -184,7 +202,7 @@ pub async fn run(bot: Bot, ctx: Arc<BotCtx>) {
     Dispatcher::builder(bot, handler).dependencies(dptree::deps![ctx]).default_handler(|_| async {}).build().dispatch().await;
 }
 
-fn no_preview() -> LinkPreviewOptions {
+pub fn no_preview() -> LinkPreviewOptions {
     LinkPreviewOptions { is_disabled: true, url: None, prefer_small_media: false, prefer_large_media: false, show_above_text: false }
 }
 
@@ -228,7 +246,38 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
             ctx.store.unsubscribe_chat(chat.0).await.map_err(internal)?;
             reply(&bot, chat, "Alerts paused. /start to resume.".into(), None).await
         }
+        Command::Autopilot | Command::Sell(_) | Command::Withdraw(_) => {
+            let Some(ap) = ctx.autopilot.as_deref() else {
+                return reply(&bot, chat, "Autopilot isn't enabled on this Vett server.".into(), None).await;
+            };
+            if !msg.chat.is_private() {
+                return reply(&bot, chat, bot_autopilot::PRIVATE_ONLY.into(), None).await;
+            }
+            match cmd {
+                Command::Autopilot => {
+                    let preset = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.preset).unwrap_or(Preset::Balanced);
+                    match bot_autopilot::panel(ap, chat.0, preset).await {
+                        Ok((text, kb)) => reply(&bot, chat, text, Some(kb)).await,
+                        Err(e) => reply(&bot, chat, format!("Autopilot error: {}", html_escape(&e.to_string())), None).await,
+                    }
+                }
+                Command::Sell(arg) => {
+                    bot.send_chat_action(chat, teloxide::types::ChatAction::Typing).await.ok();
+                    reply(&bot, chat, bot_autopilot::sell_command(ap, chat.0, &arg).await, None).await
+                }
+                Command::Withdraw(arg) => {
+                    let (text, kb) = bot_autopilot::withdraw_command(ap, chat.0, &arg).await;
+                    reply(&bot, chat, text, kb).await
+                }
+                _ => Ok(()),
+            }
+        }
         Command::Forget => {
+            if let Some(ap) = ctx.autopilot.as_deref()
+                && let Err(e) = ap.forget(chat.0).await
+            {
+                return reply(&bot, chat, format!("Not forgotten: {}", html_escape(&e.to_string())), None).await;
+            }
             let text = if ctx.store.forget_chat(chat.0).await.map_err(internal)? {
                 "Done. Your chat ID, preset and alert settings are deleted and you won't get alerts. /start to begin again."
             } else {
@@ -256,6 +305,27 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
     } else if let Some(v) = data.strip_prefix("pumpfun:") {
         ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
         ctx.store.set_chat_block_pumpfun(chat.0, v == "hide").await.map_err(internal)?;
+    } else if let Some(rest) = data.strip_prefix("ap:").or_else(|| data.strip_prefix("wd:")) {
+        let Some(ap) = ctx.autopilot.as_deref() else { return Ok(()) };
+        let Some(m) = q.message.as_ref() else { return Ok(()) };
+        if !m.chat().is_private() {
+            return reply(&bot, chat, bot_autopilot::PRIVATE_ONLY.into(), None).await;
+        }
+        if data.starts_with("wd:") {
+            let text = if rest == "cancel" { "Withdrawal cancelled.".to_string() } else { bot_autopilot::on_withdraw(ap, chat.0, rest).await };
+            bot.edit_message_text(chat, m.id(), text).parse_mode(ParseMode::Html).link_preview_options(no_preview()).await?;
+            return Ok(());
+        }
+        let (field, value) = rest.split_once(':').unwrap_or((rest, "0"));
+        if let Err(e) = bot_autopilot::on_setting(ap, chat.0, field, value).await {
+            return reply(&bot, chat, format!("Autopilot error: {}", html_escape(&e.to_string())), None).await;
+        }
+        let preset = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.preset).unwrap_or(Preset::Balanced);
+        if let Ok((text, kb)) = bot_autopilot::panel(ap, chat.0, preset).await {
+            // Editing to identical text fails harmlessly (e.g. Refresh with nothing changed).
+            let _ = bot.edit_message_text(chat, m.id(), text).parse_mode(ParseMode::Html).link_preview_options(no_preview()).reply_markup(kb).await;
+        }
+        return Ok(());
     } else if let Some(mint) = data.strip_prefix("vett:") {
         return vett_mint(&bot, chat, mint, &ctx).await;
     } else {

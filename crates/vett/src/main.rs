@@ -1,11 +1,14 @@
 //! `vett` command-line entry point.
 
+mod autopilot;
 mod bot;
+mod bot_autopilot;
 mod registry;
 mod render;
 mod scout;
 mod spike;
 mod store;
+mod txsend;
 mod ws;
 
 use anyhow::Result;
@@ -75,10 +78,31 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Autopilot tools: generate the master key, or dry-run a buy without spending.
+    Autopilot {
+        #[command(subcommand)]
+        action: AutopilotCmd,
+        #[arg(long, env = "VETT_DB", default_value = "data/vett.db", global = true)]
+        db: String,
+    },
     /// Live connectivity checks against external services.
     Spike {
         #[command(subcommand)]
         target: spike::Target,
+    },
+}
+
+#[derive(Subcommand)]
+enum AutopilotCmd {
+    /// Print a new random VETT_MASTER_KEY for .env (encrypts agent wallet keys; back it up).
+    Keygen,
+    /// Quote, price-guard and simulate a buy for `payer` (any funded address). Nothing is signed or sent.
+    Simulate {
+        mint: String,
+        #[arg(long)]
+        payer: String,
+        #[arg(long, default_value_t = 0.01)]
+        sol: f64,
     },
 }
 
@@ -128,13 +152,24 @@ async fn main() -> Result<()> {
                 }
             };
 
+            // Autopilot (optional): agent wallets that buy BUY alerts on mainnet. Needs VETT_MASTER_KEY.
+            let autopilot = autopilot::Autopilot::from_env(engine.rpc.clone(), engine.cg.clone(), store.clone()).map(Arc::new);
+
             // Telegram bot (optional): alerts + commands in the same process.
             let notifier = match bot::bot_from_env() {
                 Some(tg) => {
-                    let ctx = Arc::new(bot::BotCtx { engine: engine.clone(), store: store.clone(), registry: load_registry() });
+                    let ctx = Arc::new(bot::BotCtx {
+                        engine: engine.clone(),
+                        store: store.clone(),
+                        registry: load_registry(),
+                        autopilot: autopilot.clone(),
+                    });
                     tokio::spawn(bot::run(tg.clone(), ctx));
-                    println!("Telegram bot running.");
-                    Some(bot::Notifier { bot: tg, store: store.clone() })
+                    println!(
+                        "Telegram bot running. Autopilot: {}.",
+                        if autopilot.is_some() { "available (mainnet, /autopilot in a private chat)" } else { "off (set VETT_MASTER_KEY)" }
+                    );
+                    Some(bot::Notifier { bot: tg, store: store.clone(), autopilot })
                 }
                 None => {
                     println!("TELEGRAM_BOT_TOKEN not set: alerts print here only.");
@@ -227,6 +262,33 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Spike { target } => spike::run(target).await?,
+        Cmd::Autopilot { action, db } => match action {
+            AutopilotCmd::Keygen => println!("VETT_MASTER_KEY={}", autopilot::keys::MasterKey::generate_base64()),
+            AutopilotCmd::Simulate { mint, payer, sol } => {
+                let engine = engine_from_env()?;
+                let store = store::Store::open(&db).await?;
+                let master = autopilot::keys::MasterKey::from_base64(&autopilot::keys::MasterKey::generate_base64())?;
+                let ap = autopilot::Autopilot::new(engine.rpc.clone(), engine.cg.clone(), store, master);
+                let decimals = vett_core::solana::inspect_mint(&engine.rpc, &mint, None).await?.state.decimals;
+                let lamports = (sol * 1e9).round() as u64;
+                let (g, sim) = ap.simulate_buy(&mint, &payer, lamports, decimals).await?;
+                println!(
+                    "price guard: {}  quote {:+.2}% vs CoinGecko, impact {:.2}%  {}",
+                    if g.ok { "PASS" } else { "BLOCK" },
+                    g.deviation * 100.0,
+                    g.price_impact * 100.0,
+                    g.reasons.join("; ")
+                );
+                println!("simulation: err = {}, compute units = {}", sim["err"], sim["unitsConsumed"]);
+                let signed = ap.simulate_signed(&mint, lamports).await?;
+                println!("signed by a fresh empty wallet, signatures checked: err = {} (expected: no funds, not a signature error)", signed["err"]);
+                if !sim["err"].is_null() {
+                    for l in sim["logs"].as_array().into_iter().flatten().rev().take(6).collect::<Vec<_>>().into_iter().rev() {
+                        println!("  {}", l.as_str().unwrap_or_default());
+                    }
+                }
+            }
+        },
     }
     Ok(())
 }

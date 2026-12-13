@@ -8,10 +8,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use base64::Engine;
 use serde::Serialize;
-use serde_json::json;
-use solana_sdk::hash::Hash;
 use solana_sdk::instruction::{AccountMeta, Instruction};
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::{Keypair, Signer, read_keypair_file};
@@ -19,7 +16,6 @@ use solana_sdk::transaction::Transaction;
 use sqlx::Row;
 use vett_core::merkle;
 use vett_core::solana::SolanaRpc;
-use vett_core::solana::rpc::CallOpts;
 
 use crate::store::{Store, now};
 
@@ -161,44 +157,9 @@ impl Registry {
     }
 
     async fn send(&self, ix: Instruction) -> Result<String> {
-        #[derive(serde::Deserialize)]
-        struct Bh {
-            value: BhValue,
-        }
-        #[derive(serde::Deserialize)]
-        struct BhValue {
-            blockhash: String,
-        }
-        let no_cache = CallOpts { cache_ttl: None, ..CallOpts::default() };
-        let bh: Bh = self.rpc.call("getLatestBlockhash", json!([{ "commitment": "confirmed" }]), no_cache).await?;
-        let blockhash = Hash::from_str(&bh.value.blockhash).map_err(|e| anyhow!("blockhash: {e}"))?;
+        let blockhash = crate::txsend::latest_blockhash(&self.rpc).await?;
         let tx = Transaction::new_signed_with_payer(&[ix], Some(&self.agent.pubkey()), &[&self.agent], blockhash);
-        let wire = base64::engine::general_purpose::STANDARD.encode(bincode::serialize(&tx)?);
-        let sig: String = self
-            .rpc
-            .call(
-                "sendTransaction",
-                json!([wire, { "encoding": "base64", "preflightCommitment": "confirmed" }]),
-                CallOpts { max_attempts: Some(1), ..no_cache },
-            )
-            .await
-            .context("sendTransaction")?;
-
-        // Wait for confirmation (~30 s max).
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let st: serde_json::Value = self.rpc.call("getSignatureStatuses", json!([[sig]]), no_cache).await?;
-            let s = &st["value"][0];
-            if !s.is_null() {
-                if !s["err"].is_null() {
-                    bail!("transaction {sig} failed: {}", s["err"]);
-                }
-                if matches!(s["confirmationStatus"].as_str(), Some("confirmed" | "finalized")) {
-                    return Ok(sig);
-                }
-            }
-        }
-        bail!("transaction {sig} not confirmed in time")
+        crate::txsend::send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, Duration::from_secs(30)).await
     }
 
     pub async fn initialize(&self) -> Result<String> {
