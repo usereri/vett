@@ -69,6 +69,7 @@ pub fn run_checks(ev: &Evidence, rules: &Rules) -> Vec<CheckResult> {
     activity(&mut c, rules);
     sellability(&mut c);
     wash(&mut c, rules);
+    dust(&mut c, rules);
     gt_score(&mut c, rules);
     token_age(&mut c, rules);
     pumpfun(&mut c, rules);
@@ -321,6 +322,31 @@ fn wash(c: &mut Ctx, rules: &Rules) {
             }
         }
         _ => c.push("wash", "Organic trading", Status::Unknown, 0, false, "Too few trades to judge.", k),
+    }
+}
+
+/// Bots spray sub-$1 buys from many fresh wallets so the token looks busy and widely held.
+fn dust(c: &mut Ctx, rules: &Rules) {
+    const L: &str = "Real buyers";
+    let k = &["trades.dust_buys", "trades.dust_buy_share_pct", "trades.buys"];
+    match &c.ev.trade_stats {
+        Some(s) if s.buys >= 20 => {
+            let share = s.dust_buy_share;
+            let detail = format!(
+                "{} of {} recent buys ({:.0}%) were under $1: bot-sprayed buys that fake activity and holder count.",
+                s.dust_buys,
+                s.buys,
+                share * 100.0
+            );
+            if share > rules.max_dust_buy_share {
+                c.push("dust", L, Status::Fail, -25, true, format!("{detail} Your limit is {:.0}%.", rules.max_dust_buy_share * 100.0), k);
+            } else if share > rules.max_dust_buy_share / 2.0 {
+                c.push("dust", L, Status::Warn, -10, false, detail, k);
+            } else {
+                c.push("dust", L, Status::Pass, 0, false, format!("{:.0}% of {} recent buys were under $1.", share * 100.0, s.buys), k);
+            }
+        }
+        _ => c.push("dust", L, Status::Unknown, 0, false, "Too few buys to judge.", k),
     }
 }
 

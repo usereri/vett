@@ -216,6 +216,8 @@ impl Evidence {
                 f.add("trades.unique_buyers", stats.unique_buyers, src.clone(), Some(Unit::Count));
                 f.add("trades.unique_wallets", stats.unique_wallets, src.clone(), Some(Unit::Count));
                 f.add("trades.top3_wallet_share_pct", (stats.top3_wallet_share * 1000.0).round() / 10.0, src.clone(), Some(Unit::Pct));
+                f.add("trades.dust_buys", stats.dust_buys, src.clone(), Some(Unit::Count));
+                f.add("trades.dust_buy_share_pct", (stats.dust_buy_share * 1000.0).round() / 10.0, src.clone(), Some(Unit::Pct));
                 f.add("trades.sell_by_non_dev", stats.sell_by_non_dev, src.clone(), Some(Unit::Bool));
                 f.add("trades.window_secs", stats.window_secs, src, Some(Unit::Seconds));
                 self.trades = Some(list);

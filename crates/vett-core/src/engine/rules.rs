@@ -44,6 +44,8 @@ pub struct Rules {
     pub min_gt_score: f64,
     /// Share of recent trades made by the 3 busiest wallets above which trading looks washed.
     pub max_top3_wallet_trade_share: f64,
+    /// Hard drop when more than this share of recent buys are dust (under $1): bot-sprayed fake activity.
+    pub max_dust_buy_share: f64,
     /// Hard drop for NSFW names.
     pub block_nsfw: bool,
     /// Minimum token age (minutes) before the scout vets a token from the new-token stream.
@@ -71,6 +73,7 @@ impl Rules {
                 min_tx_1h: 15,
                 min_gt_score: 0.0,
                 max_top3_wallet_trade_share: 0.7,
+                max_dust_buy_share: 0.6,
                 block_nsfw: false,
                 min_age_minutes: 5,
                 max_pool_age_hours: 6.0,
@@ -88,6 +91,7 @@ impl Rules {
                 min_tx_1h: 40,
                 min_gt_score: 30.0,
                 max_top3_wallet_trade_share: 0.5,
+                max_dust_buy_share: 0.4,
                 block_nsfw: true,
                 min_age_minutes: 15,
                 max_pool_age_hours: 24.0,
@@ -105,6 +109,7 @@ impl Rules {
                 min_tx_1h: 100,
                 min_gt_score: 50.0,
                 max_top3_wallet_trade_share: 0.35,
+                max_dust_buy_share: 0.25,
                 block_nsfw: true,
                 min_age_minutes: 60,
                 max_pool_age_hours: 72.0,
