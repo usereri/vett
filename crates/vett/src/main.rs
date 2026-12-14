@@ -96,6 +96,8 @@ enum Cmd {
 enum AutopilotCmd {
     /// Print a new random VETT_MASTER_KEY for .env (encrypts agent wallet keys; back it up).
     Keygen,
+    /// Run one pass of the exit engine over all open positions and print what it did.
+    ExitCheck,
     /// Quote, price-guard and simulate a buy for `payer` (any funded address). Nothing is signed or sent.
     Simulate {
         mint: String,
@@ -169,6 +171,9 @@ async fn main() -> Result<()> {
                         "Telegram bot running. Autopilot: {}.",
                         if autopilot.is_some() { "available (mainnet, /autopilot in a private chat)" } else { "off (set VETT_MASTER_KEY)" }
                     );
+                    if let Some(ap) = &autopilot {
+                        tokio::spawn(bot_autopilot::run_exits(ap.clone(), Some(tg.clone())));
+                    }
                     Some(bot::Notifier { bot: tg, store: store.clone(), autopilot })
                 }
                 None => {
@@ -264,6 +269,28 @@ async fn main() -> Result<()> {
         Cmd::Spike { target } => spike::run(target).await?,
         Cmd::Autopilot { action, db } => match action {
             AutopilotCmd::Keygen => println!("VETT_MASTER_KEY={}", autopilot::keys::MasterKey::generate_base64()),
+            AutopilotCmd::ExitCheck => {
+                let engine = engine_from_env()?;
+                let store = store::Store::open(&db).await?;
+                let ap = autopilot::Autopilot::from_env(engine.rpc.clone(), engine.cg.clone(), store)
+                    .ok_or_else(|| anyhow::anyhow!("VETT_MASTER_KEY is not set"))?;
+                let events = ap.check_exits().await?;
+                if events.is_empty() {
+                    println!("no exits triggered");
+                }
+                for e in events {
+                    println!(
+                        "{} (position #{}): {} -> {}",
+                        e.position.symbol.as_deref().unwrap_or("?"),
+                        e.position.id,
+                        e.trigger,
+                        match &e.result {
+                            Ok(s) => format!("sold, {} SOL out, {}", autopilot::sol(s.sol_out), s.sig),
+                            Err(err) => format!("not sold: {err}"),
+                        }
+                    );
+                }
+            }
             AutopilotCmd::Simulate { mint, payer, sol } => {
                 let engine = engine_from_env()?;
                 let store = store::Store::open(&db).await?;

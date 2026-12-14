@@ -3,8 +3,10 @@
 //! - The user deposits SOL into their agent wallet; the balance is the hard cap. Per-trade size,
 //!   a rolling 24 h spend cap and a max number of open positions are enforced here.
 //! - Every buy goes Jupiter quote → price guard (quote vs CoinGecko onchain price, price impact)
-//!   → swap signed by the agent wallet. Sells (manual now, the exit engine next) are never
-//!   blocked by the guard: getting out matters more than the price.
+//!   → swap signed by the agent wallet. Sells (manual, the exit engine, or a failed follow-up)
+//!   are never blocked by the guard: getting out matters more than the price.
+//! - The exit engine ([`Autopilot::check_exits`]) checks every open position's pool and sells
+//!   on liquidity pulled, stop-loss, take-profit or max hold (the wallet's exit profile).
 //! - Keys are sealed at rest (see [`keys`]); one lock serializes all wallet transactions.
 
 pub mod keys;
@@ -22,10 +24,12 @@ use solana_sdk::signature::{Keypair, Signer};
 use solana_sdk::transaction::{Transaction, VersionedTransaction};
 use sqlx::Row;
 use tokio::sync::Mutex;
-use vett_core::autopilot::{GuardInput, GuardLimits, GuardResult, check_price_guard};
+use vett_core::autopilot::exits::{self, PROFILES};
+use vett_core::autopilot::{GuardInput, GuardLimits, GuardResult, Snapshot, check_price_guard, exit_trigger};
+use vett_core::coingecko::types::num;
 use vett_core::coingecko::CoinGecko;
 use vett_core::engine::Vetting;
-use vett_core::jupiter::{Jupiter, SOL_MINT};
+use vett_core::jupiter::{Jupiter, Quote, SOL_MINT};
 use vett_core::solana::SolanaRpc;
 
 use crate::store::{Store, now};
@@ -54,25 +58,50 @@ pub struct AgentWallet {
     pub trade_lamports: u64,
     pub daily_cap_lamports: u64,
     pub max_positions: i64,
+    pub exit_profile: String,
 }
 
-/// Entry price, token amount and exit fields are read by the exit engine and P&L (day 6).
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Position {
     pub id: i64,
+    pub chat_id: i64,
+    pub pool_address: Option<String>,
     pub mint: String,
     pub symbol: Option<String>,
     pub status: String,
     pub opened_at: i64,
     pub sol_in_lamports: u64,
-    pub tokens_raw: Option<String>,
-    pub decimals: Option<u8>,
+    /// Effective price paid (SOL in × SOL price ÷ tokens received).
     pub entry_price_usd: Option<f64>,
+    pub entry_reserve_usd: Option<f64>,
+    pub last_price_usd: Option<f64>,
+    pub exit_attempts: i64,
     pub buy_sig: Option<String>,
     pub sol_out_lamports: Option<u64>,
-    pub sell_sig: Option<String>,
     pub exit_reason: Option<String>,
+}
+
+/// What the exit engine did for one position.
+#[derive(Debug)]
+pub struct ExitEvent {
+    pub position: Position,
+    pub trigger: String,
+    pub result: Result<SellOutcome, String>,
+}
+
+/// Autopilot results for a chat since some time: closed trades in SOL, open ones as a % move.
+#[derive(Debug, Default)]
+pub struct Pnl {
+    pub closed: usize,
+    pub wins: usize,
+    pub sol_in: u64,
+    pub sol_out: u64,
+    /// Exit rule → count (stop-loss, take-profit, liquidity pulled, max hold, manual /sell, ...).
+    pub exits: std::collections::BTreeMap<String, usize>,
+    pub open: usize,
+    pub open_sol_in: u64,
+    /// Size-weighted price move of open positions vs entry (from the exit engine's last check).
+    pub open_change: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -129,7 +158,7 @@ impl Autopilot {
 
     pub async fn wallet(&self, chat_id: i64) -> Result<Option<AgentWallet>> {
         let r = sqlx::query(
-            "SELECT chat_id, pubkey, enabled, trade_lamports, daily_cap_lamports, max_positions FROM agent_wallets WHERE chat_id = ?",
+            "SELECT chat_id, pubkey, enabled, trade_lamports, daily_cap_lamports, max_positions, exit_profile FROM agent_wallets WHERE chat_id = ?",
         )
         .bind(chat_id)
         .fetch_optional(&self.store.pool)
@@ -141,6 +170,7 @@ impl Autopilot {
             trade_lamports: r.get::<i64, _>("trade_lamports") as u64,
             daily_cap_lamports: r.get::<i64, _>("daily_cap_lamports") as u64,
             max_positions: r.get("max_positions"),
+            exit_profile: r.get("exit_profile"),
         }))
     }
 
@@ -172,6 +202,12 @@ impl Autopilot {
             _ => bail!("unknown setting"),
         };
         sqlx::query(q).bind(value).bind(chat_id).execute(&self.store.pool).await?;
+        Ok(())
+    }
+
+    pub async fn set_exit_profile(&self, chat_id: i64, name: &str) -> Result<()> {
+        anyhow::ensure!(PROFILES.iter().any(|p| p.name == name), "unknown exit profile");
+        sqlx::query("UPDATE agent_wallets SET exit_profile = ? WHERE chat_id = ?").bind(name).bind(chat_id).execute(&self.store.pool).await?;
         Ok(())
     }
 
@@ -274,26 +310,15 @@ impl Autopilot {
             return Ok(BuyOutcome::Skipped("token decimals unknown, so the price guard can't run".into()));
         };
 
-        let quote = match self.jup.quote(SOL_MINT, &v.mint, amount, BUY_SLIPPAGE_BPS).await {
+        let (quote, guard, token_usd) = match guarded_quote(&self.jup, &self.cg, &v.mint, amount, decimals, &self.guard).await {
             Ok(q) => q,
-            Err(e) => return Ok(BuyOutcome::Skipped(format!("no Jupiter route: {e}"))),
+            Err(e) => return Ok(BuyOutcome::Skipped(e.to_string())),
         };
-        let (sol_usd, token_usd) = self.prices(&v.mint).await?;
-        let guard = check_price_guard(
-            &GuardInput {
-                in_amount: quote.in_amount_u64(),
-                out_amount: quote.out_amount_u64(),
-                in_decimals: 9,
-                out_decimals: decimals,
-                in_price_usd: sol_usd,
-                out_price_usd: token_usd.unwrap_or(0.0),
-                price_impact: quote.price_impact(),
-            },
-            &self.guard,
-        );
         if !guard.ok {
             return Ok(BuyOutcome::Skipped(format!("price guard: {}", guard.reasons.join("; "))));
         }
+        let sol_usd = guard.in_price_usd;
+        let entry_reserve = v.facts.value::<Option<f64>>("pool.reserve_usd").flatten();
 
         // Reserve the spend before sending, so the cap holds even if confirmation is slow.
         let id: i64 = sqlx::query_scalar(
@@ -322,9 +347,16 @@ impl Autopilot {
         .await;
         match result {
             Ok((sig, tokens)) => {
-                sqlx::query("UPDATE positions SET status = 'open', buy_sig = ?, tokens_raw = ? WHERE id = ?")
+                // Effective entry price, slippage included: what the exit rules measure against.
+                let units = tokens as f64 / 10f64.powi(decimals as i32);
+                let entry = if units > 0.0 { Some(amount as f64 / LAMPORTS_PER_SOL as f64 * sol_usd / units) } else { token_usd };
+                sqlx::query(
+                    "UPDATE positions SET status = 'open', buy_sig = ?, tokens_raw = ?, entry_price_usd = ?, entry_reserve_usd = ? WHERE id = ?",
+                )
                     .bind(&sig)
                     .bind(tokens.to_string())
+                    .bind(entry)
+                    .bind(entry_reserve)
                     .bind(id)
                     .execute(&self.store.pool)
                     .await?;
@@ -340,14 +372,6 @@ impl Autopilot {
                 Err(e)
             }
         }
-    }
-
-    /// CoinGecko onchain USD prices for SOL and the token.
-    async fn prices(&self, mint: &str) -> Result<(f64, Option<f64>)> {
-        let r = self.cg.onchain_token_price("solana", &[SOL_MINT, mint]).await?;
-        let tp = &r.body.data.attributes.token_prices;
-        let p = |m: &str| tp.get(m).and_then(|v| v.as_deref()).and_then(|s| s.parse::<f64>().ok()).filter(|p| *p > 0.0);
-        Ok((p(SOL_MINT).context("no SOL price from CoinGecko")?, p(mint)))
     }
 
     async fn sign_and_send(&self, swap_b64: &str, kp: &Keypair) -> Result<String> {
@@ -423,6 +447,108 @@ impl Autopilot {
         Ok(())
     }
 
+    /* ---------------- exits ---------------- */
+
+    /// Sells the chat's open position in `mint`, if any (a BUY alert failed its follow-up).
+    pub async fn sell_open(&self, chat_id: i64, mint: &str, reason: &str) -> Option<(Position, Result<SellOutcome>)> {
+        let open = self.positions(chat_id, &["open"]).await.ok()?;
+        let p = open.into_iter().find(|p| p.mint == mint)?;
+        let r = self.sell(chat_id, p.id, reason).await;
+        Some((p, r))
+    }
+
+    /// One pass of the exit engine over every open position: one batched pools call, then each
+    /// position's exit profile. Returns the exits attempted (sold, or failed to sell).
+    pub async fn check_exits(&self) -> Result<Vec<ExitEvent>> {
+        let rows = sqlx::query("SELECT * FROM positions WHERE status = 'open' AND pool_address IS NOT NULL")
+            .fetch_all(&self.store.pool)
+            .await?;
+        let open: Vec<Position> = rows.iter().map(position_from_row).collect();
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut pools: Vec<String> = open.iter().filter_map(|p| p.pool_address.clone()).collect();
+        pools.sort();
+        pools.dedup();
+        // pool → (base token mint, base price, quote price, liquidity)
+        let mut seen = std::collections::HashMap::new();
+        for chunk in pools.chunks(50) {
+            let r = self.cg.pools_multi("solana", chunk).await?;
+            for p in &r.body.data {
+                let a = &p.attributes;
+                let base = p.rel_address("base_token").map(str::to_string);
+                seen.insert(
+                    a.address.clone(),
+                    (base, num(a.base_token_price_usd.as_ref()), num(a.quote_token_price_usd.as_ref()), num(a.reserve_in_usd.as_ref())),
+                );
+            }
+        }
+        let mut events = Vec::new();
+        for p in open {
+            let Some((base, base_px, quote_px, reserve)) = p.pool_address.as_ref().and_then(|a| seen.get(a)).cloned() else {
+                tracing::debug!(mint = %p.mint, "exit check: pool not returned");
+                continue;
+            };
+            let price = if base.as_deref() == Some(p.mint.as_str()) { base_px } else { quote_px };
+            sqlx::query("UPDATE positions SET last_price_usd = ?, last_reserve_usd = ?, last_checked = ? WHERE id = ?")
+                .bind(price)
+                .bind(reserve)
+                .bind(now())
+                .bind(p.id)
+                .execute(&self.store.pool)
+                .await?;
+            let Some(entry) = p.entry_price_usd else { continue };
+            let profile = match self.wallet(p.chat_id).await? {
+                Some(w) => exits::profile(&w.exit_profile),
+                None => continue,
+            };
+            let snap = Snapshot { entry_price: entry, entry_reserve: p.entry_reserve_usd, price, reserve, held_secs: now() - p.opened_at };
+            let Some(trigger) = exit_trigger(&snap, &profile) else { continue };
+            let reason = trigger.to_string();
+            tracing::info!(chat = p.chat_id, mint = %p.mint, %reason, "exit triggered");
+            let result = self.sell(p.chat_id, p.id, &reason).await;
+            if result.is_err() {
+                sqlx::query("UPDATE positions SET exit_attempts = exit_attempts + 1 WHERE id = ?").bind(p.id).execute(&self.store.pool).await?;
+            }
+            events.push(ExitEvent { position: p, trigger: reason, result: result.map_err(|e| e.to_string()) });
+        }
+        Ok(events)
+    }
+
+    pub async fn pnl(&self, chat_id: i64, since: i64) -> Result<Pnl> {
+        let rows = sqlx::query("SELECT * FROM positions WHERE chat_id = ? AND opened_at >= ? AND status IN ('open', 'closed')")
+            .bind(chat_id)
+            .bind(since)
+            .fetch_all(&self.store.pool)
+            .await?;
+        let mut pnl = Pnl::default();
+        let (mut moved, mut weight) = (0.0, 0.0);
+        for p in rows.iter().map(position_from_row) {
+            if p.status == "closed" {
+                let out = p.sol_out_lamports.unwrap_or(0);
+                pnl.closed += 1;
+                pnl.wins += (out > p.sol_in_lamports) as usize;
+                pnl.sol_in += p.sol_in_lamports;
+                pnl.sol_out += out;
+                let rule = p.exit_reason.as_deref().unwrap_or("?").split(':').next().unwrap_or("?").trim().to_string();
+                *pnl.exits.entry(rule).or_default() += 1;
+            } else {
+                pnl.open += 1;
+                pnl.open_sol_in += p.sol_in_lamports;
+                if let (Some(e), Some(l)) = (p.entry_price_usd, p.last_price_usd)
+                    && e > 0.0
+                {
+                    moved += (l / e - 1.0) * p.sol_in_lamports as f64;
+                    weight += p.sol_in_lamports as f64;
+                }
+            }
+        }
+        if weight > 0.0 {
+            pnl.open_change = Some(moved / weight);
+        }
+        Ok(pnl)
+    }
+
     /* ---------------- withdraw ---------------- */
 
     /// Sends SOL from the agent wallet to `to`. `amount` None = everything (the account closes).
@@ -477,20 +603,7 @@ impl Autopilot {
     /// Builds the buy transaction for `payer` without signing, and simulates it (signature
     /// checks off). For testing the route and transaction without spending.
     pub async fn simulate_buy(&self, mint: &str, payer: &str, lamports: u64, decimals: u8) -> Result<(GuardResult, serde_json::Value)> {
-        let quote = self.jup.quote(SOL_MINT, mint, lamports, BUY_SLIPPAGE_BPS).await?;
-        let (sol_usd, token_usd) = self.prices(mint).await?;
-        let guard = check_price_guard(
-            &GuardInput {
-                in_amount: quote.in_amount_u64(),
-                out_amount: quote.out_amount_u64(),
-                in_decimals: 9,
-                out_decimals: decimals,
-                in_price_usd: sol_usd,
-                out_price_usd: token_usd.unwrap_or(0.0),
-                price_impact: quote.price_impact(),
-            },
-            &self.guard,
-        );
+        let (quote, guard, _) = guarded_quote(&self.jup, &self.cg, mint, lamports, decimals, &self.guard).await?;
         let swap = self.jup.swap_transaction(&quote, payer).await?;
         let sim: serde_json::Value = self
             .rpc
@@ -526,20 +639,53 @@ pub fn sign_swap(swap_b64: &str, kp: &Keypair) -> Result<Vec<u8>> {
     Ok(bincode::serialize(&signed)?)
 }
 
+/// Jupiter quote for `lamports` of SOL → `mint`, checked by the price guard against CoinGecko's
+/// onchain prices. Returns the quote, the guard result and the token's CoinGecko price.
+pub async fn guarded_quote(
+    jup: &Jupiter,
+    cg: &CoinGecko,
+    mint: &str,
+    lamports: u64,
+    decimals: u8,
+    limits: &GuardLimits,
+) -> Result<(Quote, GuardResult, Option<f64>)> {
+    let quote = jup.quote(SOL_MINT, mint, lamports, BUY_SLIPPAGE_BPS).await.map_err(|e| anyhow!("no Jupiter route: {e}"))?;
+    let r = cg.onchain_token_price("solana", &[SOL_MINT, mint]).await?;
+    let tp = &r.body.data.attributes.token_prices;
+    let p = |m: &str| tp.get(m).and_then(|v| v.as_deref()).and_then(|s| s.parse::<f64>().ok()).filter(|p| *p > 0.0);
+    let sol_usd = p(SOL_MINT).context("no SOL price from CoinGecko")?;
+    let token_usd = p(mint);
+    let guard = check_price_guard(
+        &GuardInput {
+            in_amount: quote.in_amount_u64(),
+            out_amount: quote.out_amount_u64(),
+            in_decimals: 9,
+            out_decimals: decimals,
+            in_price_usd: sol_usd,
+            out_price_usd: token_usd.unwrap_or(0.0),
+            price_impact: quote.price_impact(),
+        },
+        limits,
+    );
+    Ok((quote, guard, token_usd))
+}
+
 fn position_from_row(r: &sqlx::sqlite::SqliteRow) -> Position {
     Position {
         id: r.get("id"),
+        chat_id: r.get("chat_id"),
+        pool_address: r.get("pool_address"),
+        entry_reserve_usd: r.get("entry_reserve_usd"),
+        last_price_usd: r.get("last_price_usd"),
+        exit_attempts: r.get("exit_attempts"),
         mint: r.get("mint"),
         symbol: r.get("symbol"),
         status: r.get("status"),
         opened_at: r.get("opened_at"),
         sol_in_lamports: r.get::<i64, _>("sol_in_lamports") as u64,
-        tokens_raw: r.get("tokens_raw"),
-        decimals: r.get::<Option<i64>, _>("decimals").map(|d| d as u8),
         entry_price_usd: r.get("entry_price_usd"),
         buy_sig: r.get("buy_sig"),
         sol_out_lamports: r.get::<Option<i64>, _>("sol_out_lamports").map(|v| v as u64),
-        sell_sig: r.get("sell_sig"),
         exit_reason: r.get("exit_reason"),
     }
 }

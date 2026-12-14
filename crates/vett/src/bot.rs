@@ -121,6 +121,9 @@ impl Notifier {
                             tracing::warn!(chat = chat.chat_id, error = %e, "drop notice send failed");
                         }
                         let _ = self.store.drop_alert(chat.chat_id, &v.mint, &reason).await;
+                        if let Some(ap) = &self.autopilot {
+                            bot_autopilot::spawn_sell_on_drop(ap.clone(), self.bot.clone(), id, v.mint.clone(), reason.clone());
+                        }
                         tracing::info!(chat = chat.chat_id, mint = %v.mint, %reason, "buy alert no longer eligible");
                     } else {
                         open = true;
@@ -501,6 +504,14 @@ async fn status_text(ctx: &BotCtx, chat: ChatId) -> String {
     if let Ok(rows) = ctx.store.report_card(chat.0, now() - 7 * 86_400).await {
         s.push('\n');
         s.push_str(&report_card_text(&rows));
+    }
+    if let Some(ap) = ctx.autopilot.as_deref()
+        && let Ok(p) = ap.pnl(chat.0, now() - 7 * 86_400).await
+    {
+        let text = bot_autopilot::pnl_text(&p);
+        if !text.is_empty() {
+            s.push_str(&format!("\n<b>Autopilot, last 7 days</b>\n{text}\n"));
+        }
     }
     s
 }

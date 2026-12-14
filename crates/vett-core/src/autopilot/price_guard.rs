@@ -40,6 +40,8 @@ pub struct GuardResult {
     /// Signed deviation of the effective price paid vs CoinGecko (positive = paying more than market).
     pub deviation: f64,
     pub price_impact: f64,
+    /// CoinGecko USD price of the input token used for the check (e.g. SOL).
+    pub in_price_usd: f64,
     pub reasons: Vec<String>,
 }
 
@@ -53,6 +55,7 @@ pub fn check_price_guard(i: &GuardInput, limits: &GuardLimits) -> GuardResult {
             quote_efficiency: 0.0,
             deviation: f64::NAN,
             price_impact: i.price_impact,
+            in_price_usd: i.in_price_usd,
             reasons: vec!["missing price or empty quote".into()],
         };
     }
@@ -68,7 +71,7 @@ pub fn check_price_guard(i: &GuardInput, limits: &GuardLimits) -> GuardResult {
     if i.price_impact > limits.max_price_impact {
         reasons.push(format!("price impact {:.1}% (limit {:.0}%)", i.price_impact * 100.0, limits.max_price_impact * 100.0));
     }
-    GuardResult { ok: reasons.is_empty(), quote_efficiency, deviation, price_impact: i.price_impact, reasons }
+    GuardResult { ok: reasons.is_empty(), quote_efficiency, deviation, price_impact: i.price_impact, in_price_usd: i.in_price_usd, reasons }
 }
 
 #[cfg(test)]

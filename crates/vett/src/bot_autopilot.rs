@@ -8,8 +8,11 @@ use teloxide::types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, Messag
 use vett_core::engine::{Preset, Vetting};
 use vett_core::facts::links;
 
+use vett_core::autopilot::exits::{self, PROFILES};
+
 use crate::autopilot::{
-    Autopilot, BuyOutcome, CAP_CHOICES, FEE_RESERVE, LAMPORTS_PER_SOL, MAX_POS_CHOICES, Position, TRADE_CHOICES, sol,
+    Autopilot, BuyOutcome, CAP_CHOICES, ExitEvent, FEE_RESERVE, LAMPORTS_PER_SOL, MAX_POS_CHOICES, Pnl, Position, SellOutcome,
+    TRADE_CHOICES, sol,
 };
 use crate::bot::{html_escape, no_preview};
 use crate::store::now;
@@ -27,6 +30,8 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
     let spent = ap.spent_24h(chat_id).await.unwrap_or(0);
     let open = ap.positions(chat_id, &["opening", "open"]).await.unwrap_or_default();
     let g = ap.guard_limits();
+    let ex = exits::profile(&w.exit_profile);
+    let pnl = ap.pnl(chat_id, 0).await.unwrap_or_default();
 
     let mut s = format!(
         "🤖 <b>Autopilot</b> · {}\n\
@@ -34,7 +39,8 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
          Balance: <b>{} SOL</b>\n\n\
          Buys your BUY-ELIGIBLE alerts ({} preset): <b>{} SOL</b> each, at most <b>{} SOL</b> per 24 h ({} used), \
          up to <b>{}</b> open positions.\n\
-         Every buy passes the price guard: Jupiter's quote within {:.0}% of CoinGecko's onchain price, price impact under {:.0}%.\n\n",
+         Every buy passes the price guard: Jupiter's quote within {:.0}% of CoinGecko's onchain price, price impact under {:.0}%.\n\
+         Exits ({} profile), checked every 20 s: stop-loss −{:.0}%, take-profit +{:.0}%, liquidity down {:.0}% from entry, or after {} h.\n\n",
         if w.enabled { "<b>ON</b>" } else { "OFF" },
         w.pubkey,
         links::solscan_account(&w.pubkey),
@@ -46,7 +52,16 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
         w.max_positions,
         g.max_deviation * 100.0,
         g.max_price_impact * 100.0,
+        ex.name,
+        ex.stop_loss * 100.0,
+        ex.take_profit * 100.0,
+        ex.lp_drop * 100.0,
+        ex.max_hold_secs / 3600,
     );
+    let summary = pnl_text(&pnl);
+    if !summary.is_empty() {
+        s.push_str(&format!("{summary}\n"));
+    }
     if open.is_empty() {
         s.push_str("Open positions: none.\n");
     } else {
@@ -58,8 +73,8 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
     s.push_str(&format!(
         "\nTo fund it, send SOL to the address above; keep {} SOL extra for fees. \
          <code>/withdraw &lt;address&gt; [amount]</code> sends it back.\n\
-         ⚠️ Real money on mainnet. New tokens often go to zero: deposit only what you can afford to lose. \
-         Automatic exits (stop-loss, take-profit, liquidity pulled) come next; until then sell with /sell.",
+         ⚠️ Real money on mainnet. New tokens often go to zero, and an exit can't always beat a fast rug: \
+         deposit only what you can afford to lose.",
         sol(FEE_RESERVE)
     ));
     if w.enabled && balance.is_some_and(|b| b < w.trade_lamports + FEE_RESERVE) {
@@ -85,6 +100,15 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
             .iter()
             .map(|&n| InlineKeyboardButton::callback(mark(w.max_positions == n, format!("max {n} open")), format!("ap:maxpos:{n}")))
             .collect(),
+        PROFILES
+            .iter()
+            .map(|p| {
+                InlineKeyboardButton::callback(
+                    mark(w.exit_profile == p.name, format!("{} −{:.0}/+{:.0}%", p.name, p.stop_loss * 100.0, p.take_profit * 100.0)),
+                    format!("ap:exit:{}", p.name),
+                )
+            })
+            .collect(),
         vec![InlineKeyboardButton::callback("Refresh", "ap:refresh:0")],
     ]);
     Ok((s, kb))
@@ -107,6 +131,10 @@ fn position_line(p: &Position) -> String {
 
 /// Applies an `ap:<field>:<value>` button. Values are checked against the offered choices.
 pub async fn on_setting(ap: &Autopilot, chat_id: i64, field: &str, value: &str) -> anyhow::Result<()> {
+    if field == "exit" {
+        ap.wallet_or_create(chat_id).await?;
+        return ap.set_exit_profile(chat_id, value).await;
+    }
     let v: i64 = value.parse()?;
     let allowed = match field {
         "enabled" => v == 0 || v == 1,
@@ -148,6 +176,90 @@ pub fn spawn_buy(ap: Arc<Autopilot>, bot: Bot, chat: ChatId, alert_msg: Option<i
     });
 }
 
+/// Autopilot results in a few lines (empty when there were no trades).
+pub fn pnl_text(p: &Pnl) -> String {
+    let mut s = String::new();
+    if p.closed > 0 {
+        let change = p.sol_out as f64 / p.sol_in.max(1) as f64 - 1.0;
+        let exits: Vec<String> = p.exits.iter().map(|(k, n)| format!("{n} {k}")).collect();
+        s.push_str(&format!(
+            "Closed trades: {} ({} won, {} lost): {} SOL in → {} SOL out (<b>{:+.0}%</b>, before network fees). Exits: {}.\n",
+            p.closed,
+            p.wins,
+            p.closed - p.wins,
+            sol(p.sol_in),
+            sol(p.sol_out),
+            change * 100.0,
+            exits.join(", ")
+        ));
+    }
+    if p.open > 0 {
+        let moved = p.open_change.map(|c| format!(", {:+.0}% vs entry", c * 100.0)).unwrap_or_default();
+        s.push_str(&format!("Open: {} position(s), {} SOL in{moved}.\n", p.open, sol(p.open_sol_in)));
+    }
+    s.trim_end().to_string()
+}
+
+/// A finished sale, as one line.
+fn sold_line(sol_in: u64, s: &SellOutcome) -> String {
+    let change = s.sol_out as f64 / sol_in.max(1) as f64 - 1.0;
+    format!(
+        "about {} SOL back for {} SOL in ({:+.0}%, before fees). <a href=\"{}\">Transaction</a>",
+        sol(s.sol_out),
+        sol(sol_in),
+        change * 100.0,
+        solscan_tx(&s.sig)
+    )
+}
+
+/// The exit engine: every 20 s, check all open positions and report each exit to its chat.
+pub async fn run_exits(ap: Arc<Autopilot>, bot: Option<Bot>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+    loop {
+        tick.tick().await;
+        let events = match ap.check_exits().await {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(error = %e, "exit check failed");
+                continue;
+            }
+        };
+        for e in events {
+            let text = exit_message(&e);
+            println!("[autopilot] chat {} {}: {}", e.position.chat_id, e.position.symbol.as_deref().unwrap_or("?"), e.trigger);
+            // Failures are reported once; the engine keeps retrying silently.
+            if e.result.is_err() && e.position.exit_attempts > 0 {
+                continue;
+            }
+            if let Some(bot) = &bot {
+                let _ = bot.send_message(ChatId(e.position.chat_id), text).parse_mode(ParseMode::Html).link_preview_options(no_preview()).await;
+            }
+        }
+    }
+}
+
+fn exit_message(e: &ExitEvent) -> String {
+    let sym = html_escape(e.position.symbol.as_deref().unwrap_or("?"));
+    let trigger = html_escape(&e.trigger);
+    match &e.result {
+        Ok(s) => format!("🤖 Autopilot sold <b>{sym}</b>: {trigger}. {}", sold_line(e.position.sol_in_lamports, s)),
+        Err(err) => format!(
+            "⚠️ Autopilot tried to sell <b>{sym}</b> ({trigger}) but couldn't: {}. It keeps retrying every 20 s; you can also <code>/sell {sym}</code>.",
+            html_escape(err)
+        ),
+    }
+}
+
+/// A BUY alert failed its follow-up: sell the chat's position in that token, if it holds one.
+pub fn spawn_sell_on_drop(ap: Arc<Autopilot>, bot: Bot, chat: ChatId, mint: String, reason: String) {
+    tokio::spawn(async move {
+        let reason = format!("Vett follow-up: no longer eligible ({reason})");
+        let Some((p, r)) = ap.sell_open(chat.0, &mint, &reason).await else { return };
+        let e = ExitEvent { position: p, trigger: reason, result: r.map_err(|e| e.to_string()) };
+        let _ = bot.send_message(chat, exit_message(&e)).parse_mode(ParseMode::Html).link_preview_options(no_preview()).await;
+    });
+}
+
 /// `/sell <ticker | mint | all>`.
 pub async fn sell_command(ap: &Autopilot, chat_id: i64, arg: &str) -> String {
     let open = match ap.positions(chat_id, &["open"]).await {
@@ -172,14 +284,7 @@ pub async fn sell_command(ap: &Autopilot, chat_id: i64, arg: &str) -> String {
         let sym = html_escape(p.symbol.as_deref().unwrap_or("?"));
         match ap.sell(chat_id, p.id, "manual /sell").await {
             Ok(s) => {
-                let pnl = s.sol_out as f64 / p.sol_in_lamports.max(1) as f64 - 1.0;
-                out.push(format!(
-                    "Sold <b>{sym}</b>: about {} SOL back for {} SOL in ({:+.0}%, before fees). <a href=\"{}\">Transaction</a>",
-                    sol(s.sol_out),
-                    sol(p.sol_in_lamports),
-                    pnl * 100.0,
-                    solscan_tx(&s.sig)
-                ));
+                out.push(format!("Sold <b>{sym}</b>: {}", sold_line(p.sol_in_lamports, &s)));
             }
             Err(e) => out.push(format!("Couldn't sell <b>{sym}</b>: {}", html_escape(&e.to_string()))),
         }

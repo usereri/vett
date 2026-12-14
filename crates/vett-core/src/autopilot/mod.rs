@@ -1,5 +1,7 @@
-//! Autopilot: price guard now; agent wallets, execution and exits land on days 5–7.
+//! Autopilot logic that needs no wallet: the price guard and the exit rules.
 
+pub mod exits;
 pub mod price_guard;
 
+pub use exits::{ExitProfile, ExitTrigger, Snapshot, exit_trigger};
 pub use price_guard::{GuardInput, GuardLimits, GuardResult, check_price_guard};
