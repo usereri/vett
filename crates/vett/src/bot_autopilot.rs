@@ -153,7 +153,16 @@ pub async fn on_setting(ap: &Autopilot, chat_id: i64, field: &str, value: &str) 
 pub fn spawn_buy(ap: Arc<Autopilot>, bot: Bot, chat: ChatId, alert_msg: Option<i32>, v: Vetting) {
     tokio::spawn(async move {
         let sym = html_escape(v.symbol.as_deref().unwrap_or("?"));
-        let text = match ap.buy(chat.0, &v).await {
+        let outcome = ap.buy(chat.0, &v).await;
+        let plain = v.symbol.as_deref().unwrap_or("?");
+        match &outcome {
+            Ok(BuyOutcome::Skipped(r)) => println!("[autopilot] chat {} {plain}: didn't buy: {r}", chat.0),
+            Ok(BuyOutcome::Bought { position, .. }) => {
+                println!("[autopilot] chat {} {plain}: bought for {} SOL", chat.0, sol(position.sol_in_lamports))
+            }
+            Err(e) => println!("[autopilot] chat {} {plain}: buy failed: {e}", chat.0),
+        }
+        let text = match outcome {
             Ok(BuyOutcome::Skipped(r)) if r == "Autopilot is off" || r == "no agent wallet" => return,
             Ok(BuyOutcome::Skipped(r)) => format!("🤖 Autopilot didn't buy <b>{sym}</b>: {}.", html_escape(&r)),
             Ok(BuyOutcome::Bought { position, guard }) => format!(
