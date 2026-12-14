@@ -3,5 +3,5 @@
 pub mod exits;
 pub mod price_guard;
 
-pub use exits::{ExitProfile, ExitTrigger, Snapshot, exit_trigger};
+pub use exits::{ExitAction, ExitProfile, ExitTrigger, Snapshot, next_exit};
 pub use price_guard::{GuardInput, GuardLimits, GuardResult, check_price_guard};

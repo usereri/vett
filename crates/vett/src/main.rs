@@ -104,6 +104,12 @@ enum AutopilotCmd {
     Keygen,
     /// Run one pass of the exit engine over all open positions and print what it did.
     ExitCheck,
+    /// Vet a token and run a paper buy for a chat, as an alert would. Paper mode only.
+    TryBuy {
+        mint: String,
+        #[arg(long)]
+        chat: i64,
+    },
     /// Settle buys left 'opening' by an interrupted run (the scout also does this at startup).
     /// Run it only while no scout is running.
     Reconcile,
@@ -297,6 +303,29 @@ async fn main() -> Result<()> {
                 let (opened, failed) = ap.reconcile().await?;
                 println!("recovered as open: {opened:?}\nmarked failed (nothing spent): {failed:?}");
             }
+            AutopilotCmd::TryBuy { mint, chat } => {
+                let engine = engine_from_env()?;
+                let store = store::Store::open(&db).await?;
+                let rules = store.chat(chat).await?.map(|c| c.rules()).unwrap_or_default();
+                let ap = autopilot::Autopilot::from_env(engine.rpc.clone(), engine.cg.clone(), store)
+                    .ok_or_else(|| anyhow::anyhow!("VETT_MASTER_KEY is not set"))?;
+                let w = ap.wallet(chat).await?.ok_or_else(|| anyhow::anyhow!("chat {chat} has no agent wallet"))?;
+                anyhow::ensure!(w.paper, "try-buy only runs in paper mode (this chat is live)");
+                let v = engine.vet(&mint, None, &rules, VetOpts::default()).await?;
+                println!("{} {:?} score {}", v.symbol.as_deref().unwrap_or("?"), v.decision.action, v.score);
+                match ap.buy(chat, &v).await? {
+                    autopilot::BuyOutcome::Skipped(r) => println!("didn't buy: {r}"),
+                    autopilot::BuyOutcome::Bought { position, guard } => println!(
+                        "paper-bought #{}: {} SOL, entry ${:.10}, quote {:+.2}% vs {}, impact {:.2}%",
+                        position.id,
+                        autopilot::sol(position.sol_in_lamports),
+                        position.entry_price_usd.unwrap_or(0.0),
+                        guard.deviation * 100.0,
+                        guard.reference,
+                        guard.price_impact * 100.0
+                    ),
+                }
+            }
             AutopilotCmd::ExitCheck => {
                 let engine = engine_from_env()?;
                 let store = store::Store::open(&db).await?;
@@ -313,7 +342,7 @@ async fn main() -> Result<()> {
                         e.position.id,
                         e.trigger,
                         match &e.result {
-                            Ok(s) => format!("sold, {} SOL out, {}", autopilot::sol(s.sol_out), s.sig),
+                            Ok(s) => format!("sold {:.0}%, {} SOL out, {}", s.sold_fraction * 100.0, autopilot::sol(s.sol_out), s.sig.as_deref().unwrap_or("paper")),
                             Err(err) => format!("not sold: {err}"),
                         }
                     );

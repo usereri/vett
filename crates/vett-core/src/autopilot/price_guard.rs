@@ -4,6 +4,8 @@
 
 use serde::Serialize;
 
+use crate::engine::Preset;
+
 #[derive(Debug, Clone, Copy)]
 pub struct GuardInput {
     /// Raw amounts from the quote (smallest units).
@@ -20,15 +22,28 @@ pub struct GuardInput {
 
 #[derive(Debug, Clone, Copy)]
 pub struct GuardLimits {
-    /// Max |quote price − CoinGecko price| / CoinGecko price.
+    /// Max |quote price − reference price| / reference price.
     pub max_deviation: f64,
     /// Max Jupiter price impact.
     pub max_price_impact: f64,
+    /// Jupiter slippage tolerance for buys (basis points).
+    pub slippage_bps: u32,
 }
 
 impl Default for GuardLimits {
     fn default() -> Self {
-        Self { max_deviation: 0.08, max_price_impact: 0.05 }
+        Self::for_preset(Preset::Balanced)
+    }
+}
+
+impl GuardLimits {
+    /// Looser for Degen (fast candles), tighter for Strict.
+    pub fn for_preset(p: Preset) -> Self {
+        match p {
+            Preset::Degen => Self { max_deviation: 0.12, max_price_impact: 0.08, slippage_bps: 1_000 },
+            Preset::Balanced => Self { max_deviation: 0.08, max_price_impact: 0.05, slippage_bps: 500 },
+            Preset::Strict => Self { max_deviation: 0.05, max_price_impact: 0.03, slippage_bps: 300 },
+        }
     }
 }
 
@@ -42,6 +57,12 @@ pub struct GuardResult {
     pub price_impact: f64,
     /// CoinGecko USD price of the input token used for the check (e.g. SOL).
     pub in_price_usd: f64,
+    /// The output token's reference price the quote was compared with.
+    pub out_price_usd: f64,
+    /// Where that reference came from (e.g. "last trade 12 s ago", "CoinGecko price").
+    pub reference: String,
+    /// The deviation limit was exceeded (a re-quote may pass; impact won't change).
+    pub deviation_blocked: bool,
     pub reasons: Vec<String>,
 }
 
@@ -56,6 +77,9 @@ pub fn check_price_guard(i: &GuardInput, limits: &GuardLimits) -> GuardResult {
             deviation: f64::NAN,
             price_impact: i.price_impact,
             in_price_usd: i.in_price_usd,
+            out_price_usd: i.out_price_usd,
+            reference: String::new(),
+            deviation_blocked: false,
             reasons: vec!["missing price or empty quote".into()],
         };
     }
@@ -65,13 +89,24 @@ pub fn check_price_guard(i: &GuardInput, limits: &GuardLimits) -> GuardResult {
     let quote_efficiency = out_units * i.out_price_usd / (in_units * i.in_price_usd);
 
     let mut reasons = Vec::new();
-    if deviation.abs() > limits.max_deviation {
-        reasons.push(format!("quote is {:+.1}% vs CoinGecko price (limit ±{:.0}%)", deviation * 100.0, limits.max_deviation * 100.0));
+    let deviation_blocked = deviation.abs() > limits.max_deviation;
+    if deviation_blocked {
+        reasons.push(format!("quote is {:+.1}% vs the market price (limit ±{:.0}%)", deviation * 100.0, limits.max_deviation * 100.0));
     }
     if i.price_impact > limits.max_price_impact {
         reasons.push(format!("price impact {:.1}% (limit {:.0}%)", i.price_impact * 100.0, limits.max_price_impact * 100.0));
     }
-    GuardResult { ok: reasons.is_empty(), quote_efficiency, deviation, price_impact: i.price_impact, in_price_usd: i.in_price_usd, reasons }
+    GuardResult {
+        ok: reasons.is_empty(),
+        quote_efficiency,
+        deviation,
+        price_impact: i.price_impact,
+        in_price_usd: i.in_price_usd,
+        out_price_usd: i.out_price_usd,
+        reference: String::new(),
+        deviation_blocked,
+        reasons,
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +146,15 @@ mod tests {
         let r = check_price_guard(&input(1_000_000, 1.0, 0.12), &GuardLimits::default());
         assert!(!r.ok);
         assert!(r.reasons.iter().any(|s| s.contains("price impact")));
+    }
+
+    #[test]
+    fn presets_scale_the_limits() {
+        // 10% over market: blocked on Balanced (8%), allowed on Degen (12%).
+        let i = input(909_091, 1.0, 0.001);
+        assert!(!check_price_guard(&i, &GuardLimits::for_preset(Preset::Balanced)).ok);
+        assert!(check_price_guard(&i, &GuardLimits::for_preset(Preset::Degen)).ok);
+        assert!(check_price_guard(&i, &GuardLimits::for_preset(Preset::Balanced)).deviation_blocked);
     }
 
     #[test]

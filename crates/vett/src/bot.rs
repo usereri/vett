@@ -520,12 +520,21 @@ async fn status_text(ctx: &BotCtx, chat: ChatId) -> String {
         s.push('\n');
         s.push_str(&report_card_text(&rows));
     }
-    if let Some(ap) = ctx.autopilot.as_deref()
-        && let Ok(p) = ap.pnl(chat.0, now() - 7 * 86_400).await
-    {
-        let text = bot_autopilot::pnl_text(&p);
-        if !text.is_empty() {
-            s.push_str(&format!("\n<b>Autopilot, last 7 days</b>\n{text}\n"));
+    if let Some(ap) = ctx.autopilot.as_deref() {
+        let since = now() - 7 * 86_400;
+        for (paper, title) in [(false, "Autopilot (live), last 7 days"), (true, "Autopilot (paper), last 7 days")] {
+            if let Ok(p) = ap.pnl(chat.0, since, paper).await {
+                let text = bot_autopilot::pnl_text(&p);
+                if !text.is_empty() {
+                    s.push_str(&format!("\n<b>{title}</b>\n{text}\n"));
+                }
+            }
+        }
+        if let Ok(b) = ap.blocked_report(chat.0, since).await {
+            let text = bot_autopilot::blocked_text(&b);
+            if !text.is_empty() {
+                s.push_str(&format!("{text}\n"));
+            }
         }
     }
     s

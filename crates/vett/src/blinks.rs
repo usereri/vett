@@ -220,7 +220,7 @@ async fn post_action(State(ctx): State<Arc<BlinkCtx>>, Query(p): Query<Params>, 
     }
     let decimals = v.facts.value::<u8>("mint.decimals").ok_or_else(|| ApiError(StatusCode::BAD_GATEWAY, "Token decimals unknown".into()))?;
     let lamports = (amount * LAMPORTS_PER_SOL as f64).round() as u64;
-    let (quote, guard, _) = guarded_quote(&ctx.jup, &ctx.engine.cg, &mint, lamports, decimals, &ctx.guard)
+    let (quote, guard, _) = guarded_quote(&ctx.jup, &ctx.engine.cg, &mint, v.pool_address.as_deref(), lamports, decimals, &ctx.guard)
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.to_string()))?;
     if !guard.ok {
