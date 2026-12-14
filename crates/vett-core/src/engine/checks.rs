@@ -209,8 +209,20 @@ fn lp_removal(c: &mut Ctx) {
 fn holders(c: &mut Ctx, rules: &Rules) {
     let k = &["holders.top10_pct", "holders.program_owned_pct", "token.top10_pct_incl_pools"];
     let src = c.ev.top10_source.unwrap_or("");
+    // CoinGecko's distribution counts the pool's own vault as a holder: on a fresh pool that alone
+    // can be 90%+. It may warn, but only a vault-excluded figure can drop a token.
+    let includes_pools = src.contains("includes pool vaults");
     match c.ev.top10_pct {
         None => c.push("top10", "Top-10 holders", Status::Unknown, 0, false, "Holder data not available yet.", k),
+        Some(p) if includes_pools && p > rules.max_top10_pct * 0.8 => c.push(
+            "top10",
+            "Top-10 holders",
+            Status::Warn,
+            -5,
+            false,
+            format!("{p:.1}% of supply ({src}): the pool's own vault is counted, so the real figure is lower. Not judged until a vault-excluded figure is available."),
+            k,
+        ),
         Some(p) if p > rules.max_top10_pct => c.push(
             "top10",
             "Top-10 holders",
@@ -532,6 +544,19 @@ mod tests {
         let mut e = Evidence::new(mint);
         e.facts.add("pool.age_minutes", age_min, Source::new(SourceKind::Coingecko, "t", "u"), Some(Unit::Count));
         e
+    }
+
+    #[test]
+    fn top10_including_pool_vaults_never_drops() {
+        let mut e = Evidence::new("M");
+        e.top10_pct = Some(97.0);
+        e.top10_source = Some("coingecko distribution (includes pool vaults)");
+        let r = Rules::preset(crate::engine::Preset::Strict);
+        let c = run_checks(&e, &r).into_iter().find(|c| c.id == "top10").unwrap();
+        assert_eq!(c.status, Status::Warn);
+        assert!(!c.hard);
+        e.top10_source = Some("onchain largest accounts, program-owned excluded");
+        assert!(run_checks(&e, &r).iter().any(|c| c.id == "top10" && c.hard));
     }
 
     #[test]
