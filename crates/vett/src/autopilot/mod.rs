@@ -478,6 +478,19 @@ impl Autopilot {
         Ok(())
     }
 
+    /// The chat's latest Autopilot attempt on `mint` failed to land (dropped, interrupted), and
+    /// nothing is held or in flight. A buy skipped on purpose (off, limits, guard) leaves no row.
+    pub async fn last_buy_failed(&self, chat_id: i64, mint: &str) -> bool {
+        let last: Option<String> = sqlx::query_scalar("SELECT status FROM positions WHERE chat_id = ? AND mint = ? ORDER BY id DESC LIMIT 1")
+            .bind(chat_id)
+            .bind(mint)
+            .fetch_optional(&self.store.pool)
+            .await
+            .ok()
+            .flatten();
+        last.as_deref() == Some("failed")
+    }
+
     /* ---------------- reconciliation ---------------- */
 
     /// Settles buys left at 'opening' by a previous run that stopped mid-buy. Call once at

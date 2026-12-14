@@ -127,6 +127,14 @@ impl Notifier {
                         tracing::info!(chat = chat.chat_id, mint = %v.mint, %reason, "buy alert no longer eligible");
                     } else {
                         open = true;
+                        // Still BUY-ELIGIBLE: retry an Autopilot buy that failed to land last time.
+                        if action == Action::Buy
+                            && let Some(ap) = &self.autopilot
+                            && ap.last_buy_failed(chat.chat_id, &v.mint).await
+                        {
+                            tracing::info!(chat = chat.chat_id, mint = %v.mint, "retrying autopilot buy that failed to land");
+                            bot_autopilot::spawn_buy(ap.clone(), self.bot.clone(), id, a.message_id, v.clone());
+                        }
                     }
                 }
                 Some(_) => {}
