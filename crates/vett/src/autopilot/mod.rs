@@ -98,6 +98,8 @@ pub struct Position {
     pub tokens_left: u64,
     pub trims_done: usize,
     pub exit_attempts: i64,
+    /// After a failed sale: don't retry before this time.
+    pub next_exit_at: Option<i64>,
     pub buy_sig: Option<String>,
     /// SOL received so far (trims included).
     pub sol_out_lamports: u64,
@@ -813,6 +815,10 @@ impl Autopilot {
                 peak_price: peak,
             };
             let Some(action) = next_exit(&snap, &profile) else { continue };
+            // A sale that failed (no route after a rug, network) waits before trying again.
+            if p.next_exit_at.is_some_and(|t| t > now()) {
+                continue;
+            }
             let reason = action.trigger().to_string();
             tracing::info!(chat = p.chat_id, mint = %p.mint, %reason, paper = p.paper, "exit triggered");
             let fraction = match action {
@@ -821,7 +827,11 @@ impl Autopilot {
             };
             let result = self.sell(p.chat_id, p.id, &reason, fraction).await;
             if result.is_err() {
-                sqlx::query("UPDATE positions SET exit_attempts = exit_attempts + 1 WHERE id = ?").bind(p.id).execute(&self.store.pool).await?;
+                sqlx::query("UPDATE positions SET exit_attempts = exit_attempts + 1, next_exit_at = ? WHERE id = ?")
+                    .bind(now() + exit_backoff_secs(p.exit_attempts))
+                    .bind(p.id)
+                    .execute(&self.store.pool)
+                    .await?;
             }
             events.push(ExitEvent { position: p, trigger: reason, result: result.map_err(|e| e.to_string()) });
         }
@@ -1107,6 +1117,7 @@ fn position_from_row(r: &sqlx::sqlite::SqliteRow) -> Position {
         tokens_left: raw("tokens_left").unwrap_or(tokens_raw),
         trims_done: r.get::<i64, _>("trims_done").max(0) as usize,
         exit_attempts: r.get("exit_attempts"),
+        next_exit_at: r.get("next_exit_at"),
         mint: r.get("mint"),
         symbol: r.get("symbol"),
         status: r.get("status"),
@@ -1119,6 +1130,11 @@ fn position_from_row(r: &sqlx::sqlite::SqliteRow) -> Position {
     }
 }
 
+/// Wait before retry number `attempts + 1` of a failed sale: 20 s doubling, capped at 10 min.
+pub fn exit_backoff_secs(attempts: i64) -> i64 {
+    (20i64 << attempts.clamp(0, 10)).min(600)
+}
+
 /// The guard limits a chat's buys use.
 pub fn limits_for(preset: Preset) -> GuardLimits {
     GuardLimits::for_preset(preset)
@@ -1127,6 +1143,15 @@ pub fn limits_for(preset: Preset) -> GuardLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_backoff_doubles_to_ten_minutes() {
+        assert_eq!(exit_backoff_secs(0), 20);
+        assert_eq!(exit_backoff_secs(1), 40);
+        assert_eq!(exit_backoff_secs(4), 320);
+        assert_eq!(exit_backoff_secs(5), 600);
+        assert_eq!(exit_backoff_secs(40), 600);
+    }
 
     #[test]
     fn formats_sol() {
