@@ -342,7 +342,10 @@ impl Autopilot {
             let mut retried = false;
             let sig = loop {
                 let swap = self.jup.swap_transaction(&quote, &w.pubkey).await?;
-                match self.sign_and_send(&swap.swap_transaction, swap.last_valid_block_height, &kp).await {
+                let (wire, pending_sig) = sign_swap_with_sig(&swap.swap_transaction, &kp)?;
+                // Saved before sending: if Vett stops mid-buy, startup reconciliation can look it up.
+                sqlx::query("UPDATE positions SET buy_sig = ? WHERE id = ?").bind(&pending_sig).bind(id).execute(&self.store.pool).await?;
+                match send_and_confirm(&self.rpc, &wire, swap.last_valid_block_height).await {
                     Ok(sig) => break sig,
                     // Dropped by the network (provably never landed): one retry, re-guarded.
                     Err(e) if is_expired(&e) && !retried => {
@@ -473,6 +476,52 @@ impl Autopilot {
         let tx = Transaction::new_signed_with_payer(&ixs, Some(&owner), &[kp], bh);
         send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, last_valid).await?;
         Ok(())
+    }
+
+    /* ---------------- reconciliation ---------------- */
+
+    /// Settles buys left at 'opening' by a previous run that stopped mid-buy. Call once at
+    /// startup, before any buy runs: every 'opening' row is then an orphan. A buy that landed (its
+    /// signature confirmed, or the wallet holds the token) becomes an open position; anything else
+    /// is marked failed with nothing spent. Returns (opened, failed) symbols.
+    pub async fn reconcile(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let _g = self.lock.lock().await;
+        let rows = sqlx::query("SELECT * FROM positions WHERE status = 'opening'").fetch_all(&self.store.pool).await?;
+        let (mut opened, mut failed) = (Vec::new(), Vec::new());
+        for r in &rows {
+            let p = position_from_row(r);
+            let buy_sig: Option<String> = r.get("buy_sig");
+            let sym = p.symbol.clone().unwrap_or_else(|| p.mint.clone());
+            let Some(w) = self.wallet(p.chat_id).await? else { continue };
+            let landed = match &buy_sig {
+                Some(sig) => {
+                    let st: serde_json::Value = self
+                        .rpc
+                        .call("getSignatureStatuses", json!([[sig], { "searchTransactionHistory": true }]), no_cache())
+                        .await?;
+                    let s = &st["value"][0];
+                    !s.is_null() && s["err"].is_null()
+                }
+                None => false,
+            };
+            let (tokens, _) = self.token_balance(&w.pubkey, &p.mint).await?;
+            if landed || tokens > 0 {
+                // Entry price stays CoinGecko's price at quote time (the effective price is unknown here).
+                sqlx::query("UPDATE positions SET status = 'open', tokens_raw = ?, error = 'recovered at startup' WHERE id = ?")
+                    .bind(tokens.to_string())
+                    .bind(p.id)
+                    .execute(&self.store.pool)
+                    .await?;
+                opened.push(sym);
+            } else {
+                sqlx::query("UPDATE positions SET status = 'failed', error = 'interrupted before the buy landed; nothing spent' WHERE id = ?")
+                    .bind(p.id)
+                    .execute(&self.store.pool)
+                    .await?;
+                failed.push(sym);
+            }
+        }
+        Ok((opened, failed))
     }
 
     /* ---------------- exits ---------------- */
@@ -661,10 +710,16 @@ impl Autopilot {
 
 /// Signs Jupiter's unsigned versioned transaction with the agent key; returns wire bytes.
 pub fn sign_swap(swap_b64: &str, kp: &Keypair) -> Result<Vec<u8>> {
+    Ok(sign_swap_with_sig(swap_b64, kp)?.0)
+}
+
+/// Signs and also returns the signature, which is the transaction's id before it is even sent.
+pub fn sign_swap_with_sig(swap_b64: &str, kp: &Keypair) -> Result<(Vec<u8>, String)> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(swap_b64)?;
     let unsigned: VersionedTransaction = bincode::deserialize(&bytes).context("decoding Jupiter transaction")?;
     let signed = VersionedTransaction::try_new(unsigned.message, &[kp]).map_err(|e| anyhow!("signing: {e}"))?;
-    Ok(bincode::serialize(&signed)?)
+    let sig = signed.signatures.first().map(|s| s.to_string()).ok_or_else(|| anyhow!("no signature"))?;
+    Ok((bincode::serialize(&signed)?, sig))
 }
 
 /// Jupiter quote for `lamports` of SOL → `mint`, checked by the price guard against CoinGecko's

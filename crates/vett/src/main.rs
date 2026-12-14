@@ -104,6 +104,9 @@ enum AutopilotCmd {
     Keygen,
     /// Run one pass of the exit engine over all open positions and print what it did.
     ExitCheck,
+    /// Settle buys left 'opening' by an interrupted run (the scout also does this at startup).
+    /// Run it only while no scout is running.
+    Reconcile,
     /// Quote, price-guard and simulate a buy for `payer` (any funded address). Nothing is signed or sent.
     Simulate {
         mint: String,
@@ -286,6 +289,14 @@ async fn main() -> Result<()> {
         Cmd::Serve { addr } => blinks::serve(&addr, Arc::new(blinks::BlinkCtx::new(engine_from_env()?))).await?,
         Cmd::Autopilot { action, db } => match action {
             AutopilotCmd::Keygen => println!("VETT_MASTER_KEY={}", autopilot::keys::MasterKey::generate_base64()),
+            AutopilotCmd::Reconcile => {
+                let engine = engine_from_env()?;
+                let store = store::Store::open(&db).await?;
+                let ap = autopilot::Autopilot::from_env(engine.rpc.clone(), engine.cg.clone(), store)
+                    .ok_or_else(|| anyhow::anyhow!("VETT_MASTER_KEY is not set"))?;
+                let (opened, failed) = ap.reconcile().await?;
+                println!("recovered as open: {opened:?}\nmarked failed (nothing spent): {failed:?}");
+            }
             AutopilotCmd::ExitCheck => {
                 let engine = engine_from_env()?;
                 let store = store::Store::open(&db).await?;

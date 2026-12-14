@@ -214,6 +214,17 @@ fn sold_line(sol_in: u64, s: &SellOutcome) -> String {
 
 /// The exit engine: every 20 s, check all open positions and report each exit to its chat.
 pub async fn run_exits(ap: Arc<Autopilot>, bot: Option<Bot>) {
+    match ap.reconcile().await {
+        Ok((opened, failed)) if !opened.is_empty() || !failed.is_empty() => println!(
+            "[autopilot] startup: {} interrupted buy(s) recovered as open {:?}, {} marked failed (nothing spent) {:?}",
+            opened.len(),
+            opened,
+            failed.len(),
+            failed
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "autopilot reconcile"),
+    }
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
     loop {
         tick.tick().await;
