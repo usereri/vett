@@ -4,227 +4,469 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vett track record</title>
-<link rel="icon" href="/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #f7f7f5; --panel: #ffffff; --text: #1b1d1f; --muted: #5d6470; --line: #e3e4e1;
-    --good: #18794e; --good-bg: #e6f4ec; --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fdf3dc;
-    --accent: #3a4fd8; --chip: #eef0f3;
-    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-    --sans: "Inter Tight", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --bg: #f6f6f3; --panel: #ffffff; --sunken: #efefeb; --text: #16181a; --muted: #636a73; --faint: #8b929b; --line: #e4e4df;
+    --good: #157347; --good-bg: #e3f3ea; --bad: #b42318; --bad-bg: #fbe9e7; --warn: #8a5a00; --warn-bg: #fbf0d6;
+    --accent: #2f45d1; --accent-bg: #e9ecfc;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --radius: 12px;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111315; --panel: #191c1f; --text: #e9eaec; --muted: #9aa1ab; --line: #2a2e33;
-      --good: #4cc38a; --good-bg: #12271d; --bad: #ff7b6e; --bad-bg: #2d1614; --warn: #f0b94b; --warn-bg: #2b2210;
-      --accent: #8b9cff; --chip: #23272c; }
+    :root { --bg: #0f1113; --panel: #171a1d; --sunken: #1d2125; --text: #eceef0; --muted: #9ba2ab; --faint: #6f7680; --line: #262a2f;
+      --good: #4cc38a; --good-bg: #13281e; --bad: #ff8274; --bad-bg: #2e1715; --warn: #f0b94b; --warn-bg: #2b2210;
+      --accent: #8d9dff; --accent-bg: #1e2340; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 28px; }
-  h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 17px; margin: 0 0 10px; }
-  p { margin: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--sans); font-feature-settings: "cv11", "ss01"; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  .muted { color: var(--muted); }
-  .small { font-size: 13px; }
-  header { display: flex; flex-direction: column; gap: 6px; }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
-  .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
-  .kpi-label { font-size: 13px; color: var(--muted); }
-  .chip { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--chip); white-space: nowrap; }
-  .buy { background: var(--good-bg); color: var(--good); }
-  .watch { background: var(--warn-bg); color: var(--warn); }
-  .skip { background: var(--chip); color: var(--muted); }
-  .bad { color: var(--bad); }
-  .good { color: var(--good); }
-  .pill-bad { background: var(--bad-bg); color: var(--bad); }
-  .pill-good { background: var(--good-bg); color: var(--good); }
-  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-  table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
-  td.reason { white-space: normal; min-width: 240px; max-width: 420px; color: var(--muted); }
-  tr:last-child td { border-bottom: 0; }
+  p { margin: 0; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
   .num { font-variant-numeric: tabular-nums; }
-  .bar { height: 8px; background: var(--chip); border-radius: 99px; overflow: hidden; }
-  .bar > span { display: block; height: 100%; background: var(--accent); }
-  .reasons { display: flex; flex-direction: column; gap: 8px; }
-  .reasons .row { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 48px; gap: 10px; align-items: center; font-size: 14px; }
-  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-  .filters button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
-  .filters button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
-  .cmp { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
-  .cmp table td, .cmp table th { white-space: nowrap; }
-  .note { font-size: 13px; color: var(--muted); }
-  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-  .err { padding: 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); }
+  .muted { color: var(--muted); }
+  .good { color: var(--good); }
+  .bad { color: var(--bad); }
+
+  /* Top bar */
+  .top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .top .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; color: var(--text); white-space: nowrap; }
+  .brand:hover { text-decoration: none; }
+  .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 14px; font-weight: 700; }
+  nav { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; flex: 1; }
+  nav::-webkit-scrollbar { display: none; }
+  nav a { padding: 7px 12px; border-radius: 8px; color: var(--muted); font-weight: 500; font-size: 14px; white-space: nowrap; }
+  nav a:hover { color: var(--text); background: var(--sunken); text-decoration: none; }
+  nav a[aria-current="page"] { color: var(--text); background: var(--sunken); }
+  .live { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-bg); }
+
+  /* Page sections */
+  main { padding: 48px 0 80px; }
+  .view { display: none; flex-direction: column; gap: 56px; }
+  .view.on { display: flex; }
+  .hero h1 { font-size: clamp(32px, 5vw, 46px); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 14px; font-weight: 700; }
+  .hero p { font-size: 17px; color: var(--muted); max-width: 62ch; }
+  section > header { margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; }
+  section > header h2 { font-size: 21px; letter-spacing: -0.02em; margin: 0 0 4px; font-weight: 650; }
+  section > header p { color: var(--muted); max-width: 70ch; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+
+  /* Cards */
+  .kpis { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
+  .kpi .eyebrow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .value { font-size: 34px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; margin: 10px 0 6px; }
+  .kpi .sub { font-size: 13px; color: var(--muted); }
+  .two { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+
+  /* Tables */
+  .table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  th { font-size: 12px; font-weight: 600; color: var(--faint); letter-spacing: 0.03em; background: var(--panel); }
+  td.r, th.r { text-align: right; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: color-mix(in srgb, var(--sunken) 55%, transparent); }
+  .tok { font-weight: 600; color: var(--text); }
+  .tok:hover { color: var(--accent); }
+  .sub2 { display: block; font-size: 12px; color: var(--faint); font-weight: 400; margin-top: 1px; }
+  .reason { white-space: normal; min-width: 260px; max-width: 420px; font-size: 13px; color: var(--muted); line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .list li { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .list li:last-child { border-bottom: 0; }
+  .list .line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .list .reason { min-width: 0; max-width: none; }
+
+  /* Chips */
+  .chip { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--sunken); color: var(--muted); }
+  .chip.buy { background: var(--good-bg); color: var(--good); }
+  .chip.watch { background: var(--warn-bg); color: var(--warn); }
+  .chip.badc { background: var(--bad-bg); color: var(--bad); }
+  .chip.acc { background: var(--accent-bg); color: var(--accent); }
+
+  /* Controls */
+  .seg { display: inline-flex; background: var(--sunken); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+  .seg button { font: inherit; font-size: 13px; font-weight: 500; padding: 5px 12px; border-radius: 7px; border: 0; background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .seg button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; margin-bottom: 14px; }
+  .toolbar .grow { flex: 1 1 200px; }
+  input[type=search], select { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; height: 36px; }
+  input[type=search] { width: 100%; }
+  input[type=search]:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .pager .btns { display: flex; gap: 4px; flex-wrap: wrap; }
+  .pager button { font: inherit; font-size: 13px; min-width: 32px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  .pager button[aria-current="page"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .pager button:disabled { opacity: 0.4; cursor: default; }
+
+  /* Bars */
+  .bars { display: flex; flex-direction: column; gap: 12px; }
+  .bars .row { display: grid; grid-template-columns: minmax(0, 1.4fr) 1fr 40px; gap: 14px; align-items: center; font-size: 14px; }
+  .bars .lab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 8px; background: var(--sunken); border-radius: 99px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+  .split { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--sunken); min-width: 90px; }
+  .split .b { background: var(--bad); } .split .g { background: var(--good); } .split .n { background: var(--faint); opacity: .45; }
+
+  .prose { max-width: 70ch; display: flex; flex-direction: column; gap: 14px; color: var(--muted); }
+  .prose h3 { color: var(--text); font-size: 16px; margin: 10px 0 -4px; }
+  .prose strong { color: var(--text); font-weight: 600; }
+  .more { font-size: 14px; font-weight: 500; }
+  .err { padding: 14px 16px; border-radius: var(--radius); background: var(--bad-bg); color: var(--bad); }
+  footer { border-top: 1px solid var(--line); padding: 24px 0 40px; font-size: 13px; color: var(--faint); }
   code { font-family: var(--mono); font-size: 12px; }
+  @media (max-width: 640px) {
+    .top .wrap { gap: 12px; } .live span { display: none; }
+    main { padding-top: 32px; } .view { gap: 44px; }
+    th, td { padding: 10px 12px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Vett track record</h1>
-    <p class="muted" id="subtitle">Loading…</p>
-  </header>
+<div class="top">
+  <div class="wrap">
+    <a class="brand" href="#overview"><span class="mark">V</span>Vett</a>
+    <nav aria-label="Sections">
+      <a href="#overview">Overview</a>
+      <a href="#calls">Calls</a>
+      <a href="#autopilot">Autopilot</a>
+      <a href="#method">Method</a>
+    </nav>
+    <div class="live" title="Refreshes every minute"><i class="dot"></i><span id="updated">Loading</span></div>
+  </div>
+</div>
+
+<main class="wrap">
   <div id="err"></div>
 
-  <section class="grid" id="kpis" aria-label="Headline numbers"></section>
-
-  <section>
-    <h2>What happened after each call</h2>
-    <p class="note" style="margin-bottom:10px">Each token counts once, with Vett's first call on it. "Went bad" = liquidity pulled, price down 70% or more, or the pool died. Medians are price changes since the call.</p>
-    <div class="filters" id="horizon-filter" role="group" aria-label="Horizon"></div>
-    <div class="table-wrap"><table id="cmp"></table></div>
-  </section>
-
-  <section class="cmp">
-    <div>
-      <h2>Skipped, then went bad</h2>
-      <p class="note" style="margin-bottom:10px" id="avoided-note"></p>
-      <div class="table-wrap"><table id="avoided"></table></div>
+  <!-- Overview -->
+  <div class="view" id="v-overview">
+    <div class="hero">
+      <div class="eyebrow" style="margin-bottom:12px">Solana token scout · track record</div>
+      <h1>Every call, and what happened next.</h1>
+      <p id="lede">Loading…</p>
     </div>
-    <div>
-      <h2>Why Vett skipped</h2>
-      <div class="panel reasons" id="reasons"></div>
+
+    <section class="kpis" id="kpis" aria-label="Headline numbers"></section>
+
+    <section>
+      <header>
+        <div>
+          <h2>Outcomes by call</h2>
+          <p>Share of tokens that went bad: liquidity pulled, down 70%+, or pool dead.</p>
+        </div>
+        <div class="seg" id="horizon" role="group" aria-label="Time after the call"></div>
+      </header>
+      <div class="table"><div class="scroll"><table id="cmp"></table></div></div>
+    </section>
+
+    <div class="two">
+      <section>
+        <header>
+          <div>
+            <h2>Skipped, then rugged</h2>
+            <p id="avoided-note"></p>
+          </div>
+        </header>
+        <ul class="table list" id="avoided"></ul>
+        <p style="margin-top:12px"><a class="more" href="#calls" id="avoided-all">See all in Calls →</a></p>
+      </section>
+      <section>
+        <header>
+          <div>
+            <h2>Why Vett skipped</h2>
+            <p>First failed check per skipped token.</p>
+          </div>
+        </header>
+        <div class="card bars" id="reasons"></div>
+      </section>
     </div>
-  </section>
+  </div>
 
-  <section>
-    <h2>Autopilot</h2>
-    <div class="grid" id="autopilot"></div>
-    <div class="table-wrap" style="margin-top:12px"><table id="positions"></table></div>
-  </section>
+  <!-- Calls -->
+  <div class="view" id="v-calls">
+    <div class="hero">
+      <h1>Calls</h1>
+      <p>Every token Vett vetted, with its first call and the price and liquidity at +1h, +6h, +24h and now.</p>
+    </div>
+    <section>
+      <div class="toolbar">
+        <div class="grow"><input type="search" id="q" placeholder="Search symbol or address" aria-label="Search"></div>
+        <div class="seg" id="f-action" role="group" aria-label="Call"></div>
+        <select id="f-outcome" aria-label="Outcome">
+          <option value="all">Any outcome</option>
+          <option value="bad">Went bad</option>
+          <option value="up">Price up</option>
+          <option value="ok">Survived</option>
+          <option value="pending">Not measured yet</option>
+        </select>
+        <select id="f-liq" aria-label="Liquidity at call">
+          <option value="0">Any liquidity</option>
+          <option value="1000">≥ $1k at call</option>
+          <option value="5000">≥ $5k at call</option>
+          <option value="20000">≥ $20k at call</option>
+        </select>
+      </div>
+      <div class="table">
+        <div class="scroll"><table id="calls"></table></div>
+        <div class="pager" id="pager"></div>
+      </div>
+    </section>
+  </div>
 
-  <section>
-    <h2>Recent calls</h2>
-    <div class="filters" id="action-filter" role="group" aria-label="Filter by call"></div>
-    <div class="table-wrap"><table id="recent"></table></div>
-  </section>
+  <!-- Autopilot -->
+  <div class="view" id="v-autopilot">
+    <div class="hero">
+      <h1>Autopilot</h1>
+      <p>Trades the agent wallet made on BUY calls, after the price guard and with the chosen exit rules. Paper trades use real Jupiter quotes and sign nothing.</p>
+    </div>
+    <section class="kpis" id="ap-kpis"></section>
+    <section>
+      <header>
+        <div><h2>Positions</h2><p>Open positions first, then the latest closed ones.</p></div>
+        <div class="seg" id="f-mode" role="group" aria-label="Mode"></div>
+      </header>
+      <div class="table"><div class="scroll"><table id="positions"></table></div></div>
+    </section>
+  </div>
 
-  <footer class="note" id="footer"></footer>
+  <!-- Method -->
+  <div class="view" id="v-method">
+    <div class="hero">
+      <h1>Method</h1>
+      <p>How the numbers on this page are measured, and how to check them.</p>
+    </div>
+    <div class="prose" id="method"></div>
+  </div>
 </main>
+
+<footer><div class="wrap" id="footer"></div></footer>
+
 <script>
 const GT = p => `https://www.geckoterminal.com/solana/pools/${p}`;
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const pct = x => x == null ? "–" : Math.abs(x) < 0.005 ? "0%" : `${x > 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`;
+const pct = x => x == null || !isFinite(x) ? "–" : Math.abs(x) < 0.005 ? "0%" : `${x > 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`;
+const share = (a, b) => b ? `${Math.round(100 * a / b)}%` : "–";
 const usd = x => x == null ? "–" : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `$${(x / 1e3).toFixed(1)}k` : `$${x.toFixed(0)}`;
 const sol = l => `${(l / 1e9).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
-const ago = t => { const s = Date.now() / 1000 - t; return s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${(s / 3600).toFixed(1)}h ago` : `${(s / 86400).toFixed(1)}d ago`; };
+const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${(s / 3600).toFixed(1)} h ago` : `${(s / 86400).toFixed(1)} d ago`; };
 const when = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const LABEL = { lp_pulled: "liquidity pulled", crashed: "crashed", dead: "dead", alive: "alive", unknown: "–" };
-const BADL = new Set(["lp_pulled", "crashed", "dead"]);
+const LABEL = { lp_pulled: "LP pulled", crashed: "crashed", dead: "dead", alive: "alive", unknown: "–" };
+const BAD = new Set(["lp_pulled", "crashed", "dead"]);
 const ACT = { buy: "BUY", watch: "WATCH", skip: "SKIP" };
-let data = null, horizon = "24h", actionFilter = "all";
+const tokenLink = (sym, pool) => pool ? `<a class="tok" href="${GT(pool)}" target="_blank" rel="noopener">${esc(sym || "?")}</a>` : `<span class="tok">${esc(sym || "?")}</span>`;
+const callChip = a => `<span class="chip ${a}">${ACT[a] || a}</span>`;
 
-function outcomeCell(o) {
+let data = null;
+const st = { horizon: "24h", action: "all", outcome: "all", liq: 0, q: "", page: 1, mode: "all" };
+const PER_PAGE = 25;
+
+// Routing between the four views.
+function route() {
+  const v = (location.hash.slice(1) || "overview").split("?")[0];
+  const name = ["overview", "calls", "autopilot", "method"].includes(v) ? v : "overview";
+  document.querySelectorAll(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + name));
+  document.querySelectorAll("nav a").forEach(a => { if (a.getAttribute("href") === "#" + name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+function seg(id, options, current, onPick) {
+  const el = document.getElementById(id);
+  el.innerHTML = options.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${String(v) === String(current)}">${l}</button>`).join("");
+  el.querySelectorAll("button").forEach(b => b.onclick = () => onPick(b.dataset.v));
+}
+
+// Worst thing that happened to a token across all measurements.
+function fate(r) {
+  const os = [r.o1h, r.o6h, r.o24h, r.now].filter(o => o && o.label !== "unknown");
+  if (!os.length) return { kind: "pending" };
+  const bad = os.find(o => BAD.has(o.label));
+  if (bad) return { kind: "bad", o: bad };
+  const last = r.now || r.o24h || r.o6h || r.o1h;
+  return { kind: "ok", up: last && last.change > 0 };
+}
+
+function cell(o) {
   if (!o || o.label === "unknown") return `<span class="muted">–</span>`;
-  if (BADL.has(o.label)) return `<span class="chip pill-bad">${LABEL[o.label]}${o.change != null ? " " + pct(o.change) : ""}</span>`;
+  if (BAD.has(o.label)) return `<span class="chip badc">${LABEL[o.label]}</span>`;
   return `<span class="num ${o.change > 0 ? "good" : o.change < 0 ? "bad" : ""}">${pct(o.change)}</span>`;
 }
 
-function renderKpis() {
-  const h = data.horizons.find(x => x.horizon === "24h").actions;
-  const by = a => h.find(x => x.action === a);
-  const buy24 = by("buy"), skip24 = by("skip");
-  const rate = (r) => r.measured ? `${Math.round(100 * r.bad / r.measured)}%` : "–";
+/* ---------- Overview ---------- */
+function renderOverview() {
+  document.getElementById("lede").textContent =
+    `Vett has vetted ${data.tokens.toLocaleString()} new Solana pools since ${when(data.since)}. Each call is committed onchain before the outcome is known, then tracked for 24 hours.`;
+  const h24 = data.horizons.find(x => x.horizon === "24h").actions;
+  const by = a => h24.find(x => x.action === a) || { bad: 0, measured: 0 };
+  const b = by("buy"), s = by("skip");
   const k = [
-    ["Tokens vetted", data.tokens.toLocaleString(), `${data.verdicts.toLocaleString()} verdicts incl. re-looks`],
-    ["BUY · WATCH · SKIP", `${data.totals.buy || 0} · ${data.totals.watch || 0} · ${data.totals.skip || 0}`, "first call per token"],
-    ["BUYs that went bad (24 h)", rate(buy24), `${buy24.bad} of ${buy24.measured} measured`],
-    ["SKIPs that went bad (24 h)", rate(skip24), `${skip24.bad} of ${skip24.measured} measured`],
-    ["Liquid tokens skipped, then went bad", data.avoided.count, `of ${data.avoided.liquid_skips} skipped with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
+    ["Tokens vetted", data.tokens.toLocaleString(), `${data.totals.buy || 0} BUY · ${data.totals.watch || 0} WATCH · ${data.totals.skip || 0} SKIP`],
+    ["BUYs gone bad · 24h", share(b.bad, b.measured), `${b.bad} of ${b.measured} measured`],
+    ["SKIPs gone bad · 24h", share(s.bad, s.measured), `${s.bad} of ${s.measured} measured`],
+    ["Rugs avoided", data.avoided.count.toLocaleString(), `of ${data.avoided.liquid_skips} skips with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
   ];
-  document.getElementById("kpis").innerHTML = k.map(([l, v, s]) =>
-    `<div class="panel"><div class="kpi-label">${esc(l)}</div><div class="big num">${esc(v)}</div><div class="small muted">${esc(s)}</div></div>`).join("");
-}
+  document.getElementById("kpis").innerHTML = k.map(([l, v, sub]) =>
+    `<div class="card kpi"><div class="eyebrow">${esc(l)}</div><div class="value num">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
 
-function renderCmp() {
-  const hs = ["1h", "6h", "24h", "now"];
-  document.getElementById("horizon-filter").innerHTML = hs.map(h =>
-    `<button type="button" aria-pressed="${h === horizon}" data-h="${h}">${h === "now" ? "Now" : "After " + h}</button>`).join("");
-  document.querySelectorAll("#horizon-filter button").forEach(b => b.onclick = () => { horizon = b.dataset.h; renderCmp(); });
-  const rows = data.horizons.find(x => x.horizon === horizon).actions;
+  seg("horizon", [["1h", "1 h"], ["6h", "6 h"], ["24h", "24 h"], ["now", "Now"]], st.horizon, v => { st.horizon = v; renderOverview(); });
+  const rows = data.horizons.find(x => x.horizon === st.horizon).actions;
   document.getElementById("cmp").innerHTML =
-    `<thead><tr><th>Call</th><th>Measured</th><th>Went bad</th><th>Liquidity pulled</th><th>Crashed</th><th>Dead</th><th>Price up</th><th>Median change</th></tr></thead><tbody>` +
-    rows.map(r => `<tr><td><span class="chip ${r.action}">${ACT[r.action]}</span></td>
-      <td class="num">${r.measured}</td>
-      <td class="num ${r.bad ? "bad" : ""}">${r.measured ? Math.round(100 * r.bad / r.measured) + "%" : "–"} <span class="muted small">(${r.bad})</span></td>
-      <td class="num">${r.counts.lp_pulled || 0}</td><td class="num">${r.counts.crashed || 0}</td><td class="num">${r.counts.dead || 0}</td>
-      <td class="num">${r.measured ? Math.round(100 * r.up / r.measured) + "%" : "–"}</td>
-      <td class="num">${pct(r.median_change)}</td></tr>`).join("") + "</tbody>";
-}
+    `<thead><tr><th>Call</th><th class="r">Tokens</th><th>Went bad</th><th class="r">LP pulled</th><th class="r">Crashed</th><th class="r">Dead</th><th class="r">Price up</th><th class="r">Median</th></tr></thead><tbody>` +
+    rows.map(r => {
+      const ok = r.measured - r.bad;
+      return `<tr><td>${callChip(r.action)}</td>
+      <td class="r num">${r.measured}</td>
+      <td><div style="display:flex;align-items:center;gap:12px"><span class="num ${r.bad ? "bad" : ""}" style="min-width:38px;font-weight:600">${share(r.bad, r.measured)}</span>
+        <div class="split" style="flex:1;max-width:140px">${r.measured ? `<i class="b" style="width:${100 * r.bad / r.measured}%"></i><i class="g" style="width:${100 * ok / r.measured}%"></i>` : ""}</div></div></td>
+      <td class="r num">${r.counts.lp_pulled || 0}</td><td class="r num">${r.counts.crashed || 0}</td><td class="r num">${r.counts.dead || 0}</td>
+      <td class="r num">${share(r.up, r.measured)}</td>
+      <td class="r num ${r.median_change > 0 ? "good" : r.median_change < 0 ? "bad" : ""}">${pct(r.median_change)}</td></tr>`;
+    }).join("") + "</tbody>";
 
-function renderAvoided() {
   const a = data.avoided;
-  document.getElementById("avoided-note").textContent =
-    `${a.count} of ${a.liquid_skips} tokens Vett skipped while they still had ≥ ${usd(a.min_liquidity)} liquidity later had their liquidity pulled, crashed 70%+ or died.`;
+  document.getElementById("avoided-note").textContent = `Liquid tokens (≥ ${usd(a.min_liquidity)}) Vett skipped that later rugged, crashed or died.`;
   document.getElementById("avoided").innerHTML = a.examples.length
-    ? `<thead><tr><th>Token</th><th>Skipped</th><th>Then</th><th>Vett's reason</th></tr></thead><tbody>` +
-      a.examples.slice(0, 15).map(e => `<tr><td><a href="${GT(e.pool)}" target="_blank" rel="noopener">${esc(e.symbol || "?")}</a><div class="small muted">${usd(e.liquidity)} liq</div></td>
-        <td class="small">${when(e.at)}</td>
-        <td><span class="chip pill-bad">${LABEL[e.outcome]}</span><div class="small muted">${e.when === "now" ? "by now" : "within " + e.when}</div></td>
-        <td class="reason small">${esc(e.reason)}</td></tr>`).join("") + "</tbody>"
-    : `<tbody><tr><td class="muted">None measured yet.</td></tr></tbody>`;
-}
+    ? a.examples.slice(0, 5).map(e => `<li>
+        <div class="line">${tokenLink(e.symbol, e.pool)}<span class="muted num" style="font-size:13px">${usd(e.liquidity)} liq at call</span>
+          <span style="margin-left:auto" class="chip badc">${LABEL[e.outcome]} ${e.when === "now" ? "by now" : "within " + e.when}</span></div>
+        <div class="reason" title="${esc(e.reason)}">${esc(e.reason)}</div></li>`).join("")
+    : `<li class="empty">None measured yet.</li>`;
 
-function renderReasons() {
   const max = Math.max(1, ...data.skip_reasons.map(r => r.count));
   document.getElementById("reasons").innerHTML = data.skip_reasons.map(r =>
-    `<div class="row"><span>${esc(r.label)}</span><div class="bar"><span style="width:${100 * r.count / max}%"></span></div><span class="num muted">${r.count}</span></div>`).join("");
+    `<div class="row"><span class="lab" title="${esc(r.label)}">${esc(r.label)}</span><div class="bar"><span style="width:${100 * r.count / max}%"></span></div><span class="num muted" style="text-align:right">${r.count}</span></div>`).join("");
 }
 
+/* ---------- Calls ---------- */
+function filteredCalls() {
+  const q = st.q.trim().toLowerCase();
+  return data.recent.filter(r => {
+    if (st.action !== "all" && r.action !== st.action) return false;
+    if (st.liq && !((r.liquidity || 0) >= st.liq)) return false;
+    if (q && !(String(r.symbol || "").toLowerCase().includes(q) || String(r.mint || "").toLowerCase().startsWith(q) || String(r.pool || "").toLowerCase().startsWith(q))) return false;
+    if (st.outcome !== "all") {
+      const f = fate(r);
+      if (st.outcome === "bad" && f.kind !== "bad") return false;
+      if (st.outcome === "ok" && f.kind !== "ok") return false;
+      if (st.outcome === "up" && !(f.kind === "ok" && f.up)) return false;
+      if (st.outcome === "pending" && f.kind !== "pending") return false;
+    }
+    return true;
+  });
+}
+
+function renderCalls() {
+  const counts = { all: data.recent.length };
+  for (const r of data.recent) counts[r.action] = (counts[r.action] || 0) + 1;
+  seg("f-action", ["all", "buy", "watch", "skip"].map(a => [a, `${a === "all" ? "All" : ACT[a]} <span class="muted">${counts[a] || 0}</span>`]), st.action,
+    v => { st.action = v; st.page = 1; renderCalls(); });
+  document.getElementById("f-outcome").value = st.outcome;
+  document.getElementById("f-liq").value = String(st.liq);
+
+  const rows = filteredCalls();
+  const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
+  st.page = Math.min(st.page, pages);
+  const start = (st.page - 1) * PER_PAGE;
+  const slice = rows.slice(start, start + PER_PAGE);
+
+  document.getElementById("calls").innerHTML = slice.length
+    ? `<thead><tr><th>Token</th><th>Call</th><th class="r">Score</th><th class="r">Liq at call</th><th class="r">+1h</th><th class="r">+6h</th><th class="r">+24h</th><th class="r">Now</th><th>Reason</th></tr></thead><tbody>` +
+      slice.map(r => `<tr>
+        <td>${tokenLink(r.symbol, r.pool)}<span class="sub2">${when(r.at)}</span></td>
+        <td>${callChip(r.action)}</td>
+        <td class="r num">${r.score}</td>
+        <td class="r num">${usd(r.liquidity)}</td>
+        <td class="r">${cell(r.o1h)}</td><td class="r">${cell(r.o6h)}</td><td class="r">${cell(r.o24h)}</td>
+        <td class="r">${cell(r.now)}${r.now_liquidity != null ? `<span class="sub2">${usd(r.now_liquidity)} liq</span>` : ""}</td>
+        <td><div class="reason" title="${esc(r.reason)}">${esc(r.reason)}</div></td></tr>`).join("") + "</tbody>"
+    : `<tbody><tr><td class="empty">No calls match these filters.</td></tr></tbody>`;
+
+  // Pager: first, last, and two around the current page.
+  const nums = [...new Set([1, pages, st.page - 1, st.page, st.page + 1].filter(n => n >= 1 && n <= pages))].sort((a, b) => a - b);
+  let btns = `<button type="button" data-p="${st.page - 1}" ${st.page === 1 ? "disabled" : ""} aria-label="Previous page">‹</button>`;
+  nums.forEach((n, i) => {
+    if (i && n - nums[i - 1] > 1) btns += `<span style="padding:6px 4px">…</span>`;
+    btns += `<button type="button" data-p="${n}" ${n === st.page ? 'aria-current="page"' : ""}>${n}</button>`;
+  });
+  btns += `<button type="button" data-p="${st.page + 1}" ${st.page === pages ? "disabled" : ""} aria-label="Next page">›</button>`;
+  const pager = document.getElementById("pager");
+  pager.innerHTML = `<span class="num">${rows.length ? `${start + 1}–${start + slice.length} of ${rows.length.toLocaleString()}` : "0 results"}</span><div class="btns">${btns}</div>`;
+  pager.querySelectorAll("button[data-p]").forEach(b => b.onclick = () => { st.page = +b.dataset.p; renderCalls(); document.getElementById("v-calls").scrollIntoView(); });
+}
+
+document.getElementById("q").addEventListener("input", e => { st.q = e.target.value; st.page = 1; renderCalls(); });
+document.getElementById("f-outcome").addEventListener("change", e => { st.outcome = e.target.value; st.page = 1; renderCalls(); });
+document.getElementById("f-liq").addEventListener("change", e => { st.liq = +e.target.value; st.page = 1; renderCalls(); });
+document.getElementById("avoided-all").addEventListener("click", () => {
+  Object.assign(st, { action: "skip", outcome: "bad", liq: 5000, q: "", page: 1 });
+  document.getElementById("q").value = "";
+  if (data) renderCalls();
+});
+
+/* ---------- Autopilot ---------- */
 function renderAutopilot() {
   const ap = data.autopilot;
-  const card = (title, m) => {
-    const ch = m.sol_in ? m.sol_out / m.sol_in - 1 : null;
-    return `<div class="panel"><div class="kpi-label">${title}</div>
-      <div class="big num ${ch == null ? "" : ch >= 0 ? "good" : "bad"}">${ch == null ? "–" : pct(ch)}</div>
-      <div class="small muted">${m.closed} closed (${m.wins} won) · ${sol(m.sol_in)} in → ${sol(m.sol_out)} out · ${m.open.length} open</div></div>`;
+  const pl = m => m.sol_in ? m.sol_out / m.sol_in - 1 : null;
+  const card = (label, m) => {
+    const ch = pl(m);
+    return `<div class="card kpi"><div class="eyebrow">${label}</div>
+      <div class="value num ${ch == null ? "" : ch >= 0 ? "good" : "bad"}">${ch == null ? "–" : pct(ch)}</div>
+      <div class="sub">${m.closed} closed · ${m.wins} won · ${m.open.length} open</div></div>`;
   };
   const b = ap.blocked;
-  document.getElementById("autopilot").innerHTML = card("Paper trading", ap.paper) + card("Live (mainnet)", ap.live) +
-    `<div class="panel"><div class="kpi-label">Buys blocked by the price guard</div><div class="big num">${b.count}</div>
-      <div class="small muted">${b.measured ? `1 h later: ${b.up} of ${b.measured} up, median ${pct(b.median_change)}` : "1 h result not measured yet"}</div></div>`;
-  const rows = [...ap.paper.open.map(p => ({ ...p, mode: "paper", status: "open" })), ...ap.live.open.map(p => ({ ...p, mode: "live", status: "open" })),
-    ...ap.paper.recent_closed.map(p => ({ ...p, mode: "paper", status: "closed" })), ...ap.live.recent_closed.map(p => ({ ...p, mode: "live", status: "closed" }))];
+  document.getElementById("ap-kpis").innerHTML = card("Paper P&amp;L", ap.paper) + card("Live P&amp;L", ap.live) +
+    `<div class="card kpi"><div class="eyebrow">Blocked by price guard</div><div class="value num">${b.count}</div>
+      <div class="sub">${b.measured ? `${b.up} of ${b.measured} up 1 h later` : "No 1 h result yet"}</div></div>`;
+
+  seg("f-mode", [["all", "All"], ["paper", "Paper"], ["live", "Live"]], st.mode, v => { st.mode = v; renderAutopilot(); });
+  const tag = (list, mode, status) => list.map(p => ({ ...p, mode, status }));
+  let rows = [...tag(ap.paper.open, "paper", "open"), ...tag(ap.live.open, "live", "open"),
+    ...[...tag(ap.paper.recent_closed, "paper", "closed"), ...tag(ap.live.recent_closed, "live", "closed")].sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0))];
+  if (st.mode !== "all") rows = rows.filter(p => p.mode === st.mode);
   document.getElementById("positions").innerHTML = rows.length
-    ? `<thead><tr><th>Token</th><th>Mode</th><th>Status</th><th>In</th><th>Result</th><th>Exit</th></tr></thead><tbody>` +
-      rows.slice(0, 25).map(p => {
+    ? `<thead><tr><th>Token</th><th>Mode</th><th>Status</th><th class="r">In</th><th class="r">Result</th><th>Exit</th></tr></thead><tbody>` +
+      rows.map(p => {
+        const ch = p.status === "open" ? p.change : p.sol_out / p.sol_in - 1;
         const res = p.status === "open"
-          ? `${pct(p.change)} vs entry${p.taken ? ` · ${sol(p.taken)} taken` : ""}`
-          : `${sol(p.sol_out)} (${pct(p.sol_out / p.sol_in - 1)})`;
-        return `<tr><td>${esc(p.symbol || "?")}</td><td><span class="chip">${p.mode}</span></td><td>${p.status}</td>
-          <td class="num">${sol(p.sol_in)}</td><td class="num">${res}</td><td class="reason small">${esc(p.exit || (p.trims ? p.trims + " profit-take(s)" : ""))}</td></tr>`;
+          ? `<span class="${ch > 0 ? "good" : ch < 0 ? "bad" : ""}">${pct(ch)}</span><span class="sub2">${p.taken ? sol(p.taken) + " taken" : "vs entry"}</span>`
+          : `<span class="${ch > 0 ? "good" : ch < 0 ? "bad" : ""}">${pct(ch)}</span><span class="sub2">${sol(p.sol_out)} back</span>`;
+        const t = p.status === "open" ? p.opened_at : p.closed_at;
+        return `<tr><td><span class="tok">${esc(p.symbol || "?")}</span><span class="sub2">${t ? when(t) : ""}</span></td>
+          <td><span class="chip ${p.mode === "live" ? "acc" : ""}">${p.mode}</span></td>
+          <td>${p.status === "open" ? `<span class="chip watch">open</span>` : `<span class="chip">closed</span>`}</td>
+          <td class="r num">${sol(p.sol_in)}</td><td class="r num">${res}</td>
+          <td><div class="reason">${esc(p.exit || (p.trims ? `${p.trims} profit-take${p.trims > 1 ? "s" : ""}` : "–"))}</div></td></tr>`;
       }).join("") + "</tbody>"
-    : `<tbody><tr><td class="muted">No Autopilot trades yet.</td></tr></tbody>`;
+    : `<tbody><tr><td class="empty">No positions yet.</td></tr></tbody>`;
 }
 
-function renderRecent() {
-  const fs = ["all", "buy", "watch", "skip"];
-  document.getElementById("action-filter").innerHTML = fs.map(f =>
-    `<button type="button" aria-pressed="${f === actionFilter}" data-f="${f}">${f === "all" ? "All" : ACT[f]}</button>`).join("");
-  document.querySelectorAll("#action-filter button").forEach(b => b.onclick = () => { actionFilter = b.dataset.f; renderRecent(); });
-  const rows = data.recent.filter(r => actionFilter === "all" || r.action === actionFilter).slice(0, 150);
-  document.getElementById("recent").innerHTML =
-    `<thead><tr><th>When</th><th>Token</th><th>Call</th><th>Score</th><th>Liq then</th><th>+1h</th><th>+6h</th><th>+24h</th><th>Now</th><th>Reason</th></tr></thead><tbody>` +
-    rows.map(r => `<tr><td class="small">${when(r.at)}</td>
-      <td>${r.pool ? `<a href="${GT(r.pool)}" target="_blank" rel="noopener">${esc(r.symbol || "?")}</a>` : esc(r.symbol || "?")}</td>
-      <td><span class="chip ${r.action}">${ACT[r.action]}</span></td><td class="num">${r.score}</td>
-      <td class="num">${usd(r.liquidity)}</td>
-      <td>${outcomeCell(r.o1h)}</td><td>${outcomeCell(r.o6h)}</td><td>${outcomeCell(r.o24h)}</td>
-      <td>${outcomeCell(r.now)}${r.now_liquidity != null ? `<div class="small muted">${usd(r.now_liquidity)} liq</div>` : ""}</td>
-      <td class="reason small">${esc(r.reason)}</td></tr>`).join("") + "</tbody>";
-}
-
-function renderFooter() {
+/* ---------- Method + footer ---------- */
+function renderMethod() {
   const g = data.registry;
-  const tx = g.last_tx ? `<a href="https://solscan.io/tx/${g.last_tx}${g.cluster === "devnet" ? "?cluster=devnet" : ""}" target="_blank" rel="noopener">latest batch</a>` : "";
-  document.getElementById("footer").innerHTML =
-    `Every verdict is hashed and committed onchain before its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the vett_registry program (${esc(g.cluster || "devnet")}) ${tx}. ` +
-    `Prices and liquidity from CoinGecko / GeckoTerminal; outcomes measured live, or from 5-minute price candles where the scout wasn't running (price only). Updated ${ago(data.generated_at)}. Not financial advice.`;
+  const tx = g.last_tx ? `<a href="https://solscan.io/tx/${g.last_tx}${g.cluster === "devnet" ? "?cluster=devnet" : ""}" target="_blank" rel="noopener">latest batch</a>` : "the latest batch";
+  document.getElementById("method").innerHTML = `
+    <h3>What counts</h3>
+    <p>Each token counts once, with <strong>Vett's first call</strong> on it. Later re-looks at the same token (${(data.verdicts - data.tokens).toLocaleString()} so far) don't add to the totals.</p>
+    <h3>What “went bad” means</h3>
+    <p><strong>LP pulled:</strong> liquidity fell below 20% of what it was at the call. <strong>Crashed:</strong> price down 70% or more. <strong>Dead:</strong> under $500 of liquidity left.</p>
+    <h3>When it's measured</h3>
+    <p>Price and liquidity are read at <strong>+1 h, +6 h and +24 h</strong>, and the current state of recent pools every 10 minutes. A live reading counts only if it lands within a quarter of the horizon (15 min for +1 h). Gaps, for example while the scout was offline, are filled from 5-minute price candles; those judge price only, since candles carry no liquidity.</p>
+    <h3>“Rugs avoided”</h3>
+    <p>Only skips of tokens that still had <strong>≥ ${usd(data.avoided.min_liquidity)}</strong> of liquidity at the call. Pools that were already empty aren't counted as wins.</p>
+    <h3>Proof</h3>
+    <p>Every verdict is hashed and committed onchain <strong>before</strong> its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the <code>vett_registry</code> program (${esc(g.cluster || "devnet")}). See ${tx}.</p>`;
+  document.getElementById("footer").innerHTML = `Data from CoinGecko / GeckoTerminal. Not financial advice.`;
 }
 
 async function load() {
@@ -233,13 +475,13 @@ async function load() {
     data = await r.json();
     if (data.error) throw new Error(data.error);
     document.getElementById("err").innerHTML = "";
-    document.getElementById("subtitle").textContent =
-      `Every new Solana pool the scout vetted since ${data.since ? when(data.since) : "–"}, and what happened next.`;
-    renderKpis(); renderCmp(); renderAvoided(); renderReasons(); renderAutopilot(); renderRecent(); renderFooter();
+    document.getElementById("updated").textContent = `Updated ${ago(data.generated_at)}`;
+    renderOverview(); renderCalls(); renderAutopilot(); renderMethod();
   } catch (e) {
     document.getElementById("err").innerHTML = `<div class="err">Couldn't load the report: ${esc(e.message)}</div>`;
   }
 }
+route();
 load();
 setInterval(load, 60000);
 </script>

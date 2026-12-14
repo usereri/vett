@@ -22,7 +22,8 @@ use crate::store::{Store, now};
 const PAGE: &str = include_str!("../web/report.html");
 /// "Avoided" needs at least this much liquidity at the verdict.
 const AVOIDED_MIN_LIQ: f64 = 5_000.0;
-const RECENT_ROWS: usize = 300;
+// Rows sent to the page, which paginates and filters them client-side.
+const RECENT_ROWS: usize = 5000;
 
 pub fn router(store: Store) -> Router {
     Router::new()
@@ -230,7 +231,7 @@ async fn build(store: &Store) -> anyhow::Result<Value> {
         "verdicts": sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM verdicts").fetch_one(pool).await?,
         "totals": totals,
         "horizons": horizons,
-        "avoided": { "count": avoided.len(), "liquid_skips": liquid_skips.len(), "measured": liquid_skips_measured, "min_liquidity": AVOIDED_MIN_LIQ, "examples": avoided.into_iter().take(40).collect::<Vec<_>>() },
+        "avoided": { "count": avoided.len(), "liquid_skips": liquid_skips.len(), "measured": liquid_skips_measured, "min_liquidity": AVOIDED_MIN_LIQ, "examples": avoided.into_iter().take(RECENT_ROWS).collect::<Vec<_>>() },
         "buys": { "count": buys.len(), "went_bad": buys_bad },
         "skip_reasons": reasons.into_iter().take(10).map(|(l, n)| json!({ "label": l, "count": n })).collect::<Vec<_>>(),
         "autopilot": autopilot(store).await?,
