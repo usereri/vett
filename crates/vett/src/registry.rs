@@ -5,7 +5,6 @@
 //! signed with the agent keypair, and sent through our JSON-RPC client.
 
 use std::str::FromStr;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
@@ -157,9 +156,9 @@ impl Registry {
     }
 
     async fn send(&self, ix: Instruction) -> Result<String> {
-        let blockhash = crate::txsend::latest_blockhash(&self.rpc).await?;
+        let (blockhash, last_valid) = crate::txsend::latest_blockhash(&self.rpc).await?;
         let tx = Transaction::new_signed_with_payer(&[ix], Some(&self.agent.pubkey()), &[&self.agent], blockhash);
-        crate::txsend::send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, Duration::from_secs(30)).await
+        crate::txsend::send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, last_valid).await
     }
 
     pub async fn initialize(&self) -> Result<String> {

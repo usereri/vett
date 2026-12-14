@@ -13,7 +13,6 @@ pub mod keys;
 
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -33,7 +32,7 @@ use vett_core::jupiter::{Jupiter, Quote, SOL_MINT};
 use vett_core::solana::SolanaRpc;
 
 use crate::store::{Store, now};
-use crate::txsend::{latest_blockhash, no_cache, send_and_confirm};
+use crate::txsend::{is_expired, latest_blockhash, no_cache, send_and_confirm};
 use keys::MasterKey;
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
@@ -339,8 +338,25 @@ impl Autopilot {
 
         let kp = self.keypair_for(&w).await?;
         let result = async {
-            let swap = self.jup.swap_transaction(&quote, &w.pubkey).await?;
-            let sig = self.sign_and_send(&swap.swap_transaction, &kp).await?;
+            let mut quote = quote;
+            let mut retried = false;
+            let sig = loop {
+                let swap = self.jup.swap_transaction(&quote, &w.pubkey).await?;
+                match self.sign_and_send(&swap.swap_transaction, swap.last_valid_block_height, &kp).await {
+                    Ok(sig) => break sig,
+                    // Dropped by the network (provably never landed): one retry, re-guarded.
+                    Err(e) if is_expired(&e) && !retried => {
+                        retried = true;
+                        tracing::info!(mint = %v.mint, "buy dropped by the network, retrying with a fresh quote");
+                        let (q, g, _) = guarded_quote(&self.jup, &self.cg, &v.mint, amount, decimals, &self.guard).await?;
+                        if !g.ok {
+                            bail!("the network dropped the first attempt (nothing spent) and the retry was blocked by the price guard: {}", g.reasons.join("; "));
+                        }
+                        quote = q;
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
             let (tokens, _) = self.token_balance(&w.pubkey, &v.mint).await?;
             anyhow::Ok((sig, tokens))
         }
@@ -374,8 +390,8 @@ impl Autopilot {
         }
     }
 
-    async fn sign_and_send(&self, swap_b64: &str, kp: &Keypair) -> Result<String> {
-        send_and_confirm(&self.rpc, &sign_swap(swap_b64, kp)?, Duration::from_secs(60)).await
+    async fn sign_and_send(&self, swap_b64: &str, last_valid_block_height: u64, kp: &Keypair) -> Result<String> {
+        send_and_confirm(&self.rpc, &sign_swap(swap_b64, kp)?, last_valid_block_height).await
     }
 
     async fn position(&self, id: i64) -> Result<Position> {
@@ -399,11 +415,23 @@ impl Autopilot {
             self.close_position(p.id, 0, None, &format!("{reason} (no tokens left)")).await?;
             bail!("no {} left in the wallet", p.symbol.as_deref().unwrap_or("tokens"));
         }
-        let quote = self.jup.quote(&p.mint, SOL_MINT, tokens, SELL_SLIPPAGE_BPS).await.map_err(|e| anyhow!("no Jupiter route: {e}"))?;
         let kp = self.keypair_for(&w).await?;
-        let swap = self.jup.swap_transaction(&quote, &w.pubkey).await?;
-        let sig = self.sign_and_send(&swap.swap_transaction, &kp).await?;
-        let sol_out = quote.out_amount_u64();
+        // A sell the network drops is retried once with a fresh quote (the exit engine also
+        // keeps retrying on its next pass).
+        let mut retried = false;
+        let (sig, sol_out) = loop {
+            let quote =
+                self.jup.quote(&p.mint, SOL_MINT, tokens, SELL_SLIPPAGE_BPS).await.map_err(|e| anyhow!("no Jupiter route: {e}"))?;
+            let swap = self.jup.swap_transaction(&quote, &w.pubkey).await?;
+            match self.sign_and_send(&swap.swap_transaction, swap.last_valid_block_height, &kp).await {
+                Ok(sig) => break (sig, quote.out_amount_u64()),
+                Err(e) if is_expired(&e) && !retried => {
+                    retried = true;
+                    tracing::info!(mint = %p.mint, "sell dropped by the network, retrying");
+                }
+                Err(e) => return Err(e),
+            }
+        };
         self.close_position(p.id, sol_out, Some(&sig), reason).await?;
         if let Err(e) = self.close_empty_token_accounts(&w, &kp, &p.mint).await {
             tracing::warn!(error = %e, "closing empty token account");
@@ -441,9 +469,9 @@ impl Autopilot {
                 ))
             })
             .collect::<Result<_>>()?;
-        let bh = latest_blockhash(&self.rpc).await?;
+        let (bh, last_valid) = latest_blockhash(&self.rpc).await?;
         let tx = Transaction::new_signed_with_payer(&ixs, Some(&owner), &[kp], bh);
-        send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, Duration::from_secs(45)).await?;
+        send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, last_valid).await?;
         Ok(())
     }
 
@@ -580,9 +608,9 @@ impl Autopilot {
             &data,
             vec![AccountMeta::new(kp.pubkey(), true), AccountMeta::new(dest, false)],
         );
-        let bh = latest_blockhash(&self.rpc).await?;
+        let (bh, last_valid) = latest_blockhash(&self.rpc).await?;
         let tx = Transaction::new_signed_with_payer(&[ix], Some(&kp.pubkey()), &[&kp], bh);
-        let sig = send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, Duration::from_secs(45)).await?;
+        let sig = send_and_confirm(&self.rpc, &bincode::serialize(&tx)?, last_valid).await?;
         tracing::info!(chat = chat_id, to, lamports, %sig, "autopilot withdraw");
         Ok((sig, lamports))
     }
