@@ -1,6 +1,7 @@
 //! `vett` command-line entry point.
 
 mod autopilot;
+mod blinks;
 mod bot;
 mod bot_autopilot;
 mod registry;
@@ -78,6 +79,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Serve Blinks (Solana Actions): verdict cards with guarded buy buttons.
+    Serve {
+        #[arg(long, env = "VETT_HTTP_ADDR", default_value = "127.0.0.1:8787")]
+        addr: String,
+    },
     /// Autopilot tools: generate the master key, or dry-run a buy without spending.
     Autopilot {
         #[command(subcommand)]
@@ -153,6 +159,16 @@ async fn main() -> Result<()> {
                     None
                 }
             };
+
+            // Blinks server (optional): same process when VETT_HTTP_ADDR is set.
+            if let Some(addr) = std::env::var("VETT_HTTP_ADDR").ok().filter(|a| !a.trim().is_empty()) {
+                let ctx = Arc::new(blinks::BlinkCtx::new(engine.clone()));
+                tokio::spawn(async move {
+                    if let Err(e) = blinks::serve(addr.trim(), ctx).await {
+                        tracing::warn!(error = %e, "Blinks server stopped");
+                    }
+                });
+            }
 
             // Autopilot (optional): agent wallets that buy BUY alerts on mainnet. Needs VETT_MASTER_KEY.
             let autopilot = autopilot::Autopilot::from_env(engine.rpc.clone(), engine.cg.clone(), store.clone()).map(Arc::new);
@@ -267,6 +283,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Spike { target } => spike::run(target).await?,
+        Cmd::Serve { addr } => blinks::serve(&addr, Arc::new(blinks::BlinkCtx::new(engine_from_env()?))).await?,
         Cmd::Autopilot { action, db } => match action {
             AutopilotCmd::Keygen => println!("VETT_MASTER_KEY={}", autopilot::keys::MasterKey::generate_base64()),
             AutopilotCmd::ExitCheck => {

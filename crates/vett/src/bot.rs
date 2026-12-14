@@ -471,8 +471,15 @@ pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> 
         s.push_str(&format!("Theme: {}\n", html_escape(&n.replace('_', " "))));
     }
     let gt = v.pool_address.as_deref().map(|p| links::gt_pool(NETWORK, p)).unwrap_or_else(|| links::gt_token(NETWORK, &v.mint));
+    // Shareable guarded-buy Blink, when the Blinks server is reachable publicly over HTTPS.
+    let blink = std::env::var("VETT_PUBLIC_URL")
+        .ok()
+        .map(|u| u.trim().trim_end_matches('/').to_string())
+        .filter(|u| u.starts_with("https://"))
+        .map(|u| format!(" · <a href=\"{}\">Blink</a>", crate::blinks::dial_to_link(&u, &v.mint)))
+        .unwrap_or_default();
     s.push_str(&format!(
-        "\n<a href=\"{gt}\">GeckoTerminal</a> · <a href=\"{}\">Solscan</a> · <code>{}</code>\n<i>{} preset · data: CoinGecko, Solana RPC, Jev</i>",
+        "\n<a href=\"{gt}\">GeckoTerminal</a> · <a href=\"{}\">Solscan</a>{blink} · <code>{}</code>\n<i>{} preset · data: CoinGecko, Solana RPC, Jev</i>",
         links::solscan_token(&v.mint),
         v.mint,
         preset_name(v.preset)
