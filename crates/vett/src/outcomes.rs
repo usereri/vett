@@ -12,8 +12,11 @@ use vett_core::coingecko::types::num;
 use crate::store::{Store, now};
 
 pub const HORIZONS: [(&str, i64); 3] = [("1h", 3600), ("6h", 6 * 3600), ("24h", 24 * 3600)];
-/// Live measurement accepts being this late; older verdicts are left to the candle backfill.
-const LATE_OK: i64 = 6 * 3600;
+/// Live measurement may be at most a quarter of the horizon late (1h: 15 min, 6h: 90 min,
+/// 24h: 6 h); anything later would mislabel the horizon, so it's left to the candle backfill.
+pub fn late_ok(horizon_secs: i64) -> i64 {
+    horizon_secs / 4
+}
 /// "now" snapshots cover pools of verdicts from this far back.
 const NOW_WINDOW: i64 = 3 * 86_400;
 
@@ -118,7 +121,7 @@ async fn pool_prices(cg: &CoinGecko, pools: &[String]) -> Result<HashMap<String,
 pub async fn measure_verdicts(store: &Store, cg: &CoinGecko) -> Result<usize> {
     let mut all = Vec::new();
     for (h, secs) in HORIZONS {
-        all.extend(due(store, h, secs, Some(LATE_OK)).await?.into_iter().map(|d| (h, d)));
+        all.extend(due(store, h, secs, Some(late_ok(secs))).await?.into_iter().map(|d| (h, d)));
     }
     if all.is_empty() {
         return Ok(0);
@@ -227,5 +230,6 @@ mod tests {
         assert_eq!(classify(Some(1.0), Some(300.0), Some(0.9), Some(200.0)).0, "dead");
         assert_eq!(classify(Some(1.0), Some(30_000.0), Some(1.5), Some(40_000.0)), ("alive", Some(0.5)));
         assert_eq!(classify(None, Some(30_000.0), Some(1.5), Some(40_000.0)).0, "unknown");
+        assert_eq!((late_ok(3600), late_ok(6 * 3600), late_ok(24 * 3600)), (900, 5400, 21_600));
     }
 }
