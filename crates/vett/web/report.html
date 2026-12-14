@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vett track record</title>
+<link rel="icon" href="/icon.png">
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1b1d1f; --muted: #5d6470; --line: #e3e4e1;
+    --good: #18794e; --good-bg: #e6f4ec; --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fdf3dc;
+    --accent: #3a4fd8; --chip: #eef0f3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: "Inter Tight", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111315; --panel: #191c1f; --text: #e9eaec; --muted: #9aa1ab; --line: #2a2e33;
+      --good: #4cc38a; --good-bg: #12271d; --bad: #ff7b6e; --bad-bg: #2d1614; --warn: #f0b94b; --warn-bg: #2b2210;
+      --accent: #8b9cff; --chip: #23272c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 28px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  p { margin: 0; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  header { display: flex; flex-direction: column; gap: 6px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+  .kpi-label { font-size: 13px; color: var(--muted); }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--chip); white-space: nowrap; }
+  .buy { background: var(--good-bg); color: var(--good); }
+  .watch { background: var(--warn-bg); color: var(--warn); }
+  .skip { background: var(--chip); color: var(--muted); }
+  .bad { color: var(--bad); }
+  .good { color: var(--good); }
+  .pill-bad { background: var(--bad-bg); color: var(--bad); }
+  .pill-good { background: var(--good-bg); color: var(--good); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td.reason { white-space: normal; min-width: 240px; max-width: 420px; color: var(--muted); }
+  tr:last-child td { border-bottom: 0; }
+  .num { font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--chip); border-radius: 99px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--accent); }
+  .reasons { display: flex; flex-direction: column; gap: 8px; }
+  .reasons .row { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 48px; gap: 10px; align-items: center; font-size: 14px; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .filters button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  .filters button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .cmp { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .cmp table td, .cmp table th { white-space: nowrap; }
+  .note { font-size: 13px; color: var(--muted); }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .err { padding: 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); }
+  code { font-family: var(--mono); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Vett track record</h1>
+    <p class="muted" id="subtitle">Loading…</p>
+  </header>
+  <div id="err"></div>
+
+  <section class="grid" id="kpis" aria-label="Headline numbers"></section>
+
+  <section>
+    <h2>What happened after each call</h2>
+    <p class="note" style="margin-bottom:10px">Each token counts once, with Vett's first call on it. "Went bad" = liquidity pulled, price down 70% or more, or the pool died. Medians are price changes since the call.</p>
+    <div class="filters" id="horizon-filter" role="group" aria-label="Horizon"></div>
+    <div class="table-wrap"><table id="cmp"></table></div>
+  </section>
+
+  <section class="cmp">
+    <div>
+      <h2>Skipped, then went bad</h2>
+      <p class="note" style="margin-bottom:10px" id="avoided-note"></p>
+      <div class="table-wrap"><table id="avoided"></table></div>
+    </div>
+    <div>
+      <h2>Why Vett skipped</h2>
+      <div class="panel reasons" id="reasons"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Autopilot</h2>
+    <div class="grid" id="autopilot"></div>
+    <div class="table-wrap" style="margin-top:12px"><table id="positions"></table></div>
+  </section>
+
+  <section>
+    <h2>Recent calls</h2>
+    <div class="filters" id="action-filter" role="group" aria-label="Filter by call"></div>
+    <div class="table-wrap"><table id="recent"></table></div>
+  </section>
+
+  <footer class="note" id="footer"></footer>
+</main>
+<script>
+const GT = p => `https://www.geckoterminal.com/solana/pools/${p}`;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pct = x => x == null ? "–" : `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`;
+const usd = x => x == null ? "–" : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `$${(x / 1e3).toFixed(1)}k` : `$${x.toFixed(0)}`;
+const sol = l => `${(l / 1e9).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
+const ago = t => { const s = Date.now() / 1000 - t; return s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${(s / 3600).toFixed(1)}h ago` : `${(s / 86400).toFixed(1)}d ago`; };
+const when = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const LABEL = { lp_pulled: "liquidity pulled", crashed: "crashed", dead: "dead", alive: "alive", unknown: "–" };
+const BADL = new Set(["lp_pulled", "crashed", "dead"]);
+const ACT = { buy: "BUY", watch: "WATCH", skip: "SKIP" };
+let data = null, horizon = "24h", actionFilter = "all";
+
+function outcomeCell(o) {
+  if (!o || o.label === "unknown") return `<span class="muted">–</span>`;
+  if (BADL.has(o.label)) return `<span class="chip pill-bad">${LABEL[o.label]}${o.change != null ? " " + pct(o.change) : ""}</span>`;
+  return `<span class="num ${o.change > 0 ? "good" : o.change < 0 ? "bad" : ""}">${pct(o.change)}</span>`;
+}
+
+function renderKpis() {
+  const h = data.horizons.find(x => x.horizon === "24h").actions;
+  const by = a => h.find(x => x.action === a);
+  const buy24 = by("buy"), skip24 = by("skip");
+  const rate = (r) => r.measured ? `${Math.round(100 * r.bad / r.measured)}%` : "–";
+  const k = [
+    ["Tokens vetted", data.tokens.toLocaleString(), `${data.verdicts.toLocaleString()} verdicts incl. re-looks`],
+    ["BUY · WATCH · SKIP", `${data.totals.buy || 0} · ${data.totals.watch || 0} · ${data.totals.skip || 0}`, "first call per token"],
+    ["BUYs that went bad (24 h)", rate(buy24), `${buy24.bad} of ${buy24.measured} measured`],
+    ["SKIPs that went bad (24 h)", rate(skip24), `${skip24.bad} of ${skip24.measured} measured`],
+    ["Liquid tokens skipped, then went bad", data.avoided.count, `of ${data.avoided.liquid_skips} skipped with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
+  ];
+  document.getElementById("kpis").innerHTML = k.map(([l, v, s]) =>
+    `<div class="panel"><div class="kpi-label">${esc(l)}</div><div class="big num">${esc(v)}</div><div class="small muted">${esc(s)}</div></div>`).join("");
+}
+
+function renderCmp() {
+  const hs = ["1h", "6h", "24h", "now"];
+  document.getElementById("horizon-filter").innerHTML = hs.map(h =>
+    `<button type="button" aria-pressed="${h === horizon}" data-h="${h}">${h === "now" ? "Now" : "After " + h}</button>`).join("");
+  document.querySelectorAll("#horizon-filter button").forEach(b => b.onclick = () => { horizon = b.dataset.h; renderCmp(); });
+  const rows = data.horizons.find(x => x.horizon === horizon).actions;
+  document.getElementById("cmp").innerHTML =
+    `<thead><tr><th>Call</th><th>Measured</th><th>Went bad</th><th>Liquidity pulled</th><th>Crashed</th><th>Dead</th><th>Price up</th><th>Median change</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td><span class="chip ${r.action}">${ACT[r.action]}</span></td>
+      <td class="num">${r.measured}</td>
+      <td class="num ${r.bad ? "bad" : ""}">${r.measured ? Math.round(100 * r.bad / r.measured) + "%" : "–"} <span class="muted small">(${r.bad})</span></td>
+      <td class="num">${r.counts.lp_pulled || 0}</td><td class="num">${r.counts.crashed || 0}</td><td class="num">${r.counts.dead || 0}</td>
+      <td class="num">${r.measured ? Math.round(100 * r.up / r.measured) + "%" : "–"}</td>
+      <td class="num">${pct(r.median_change)}</td></tr>`).join("") + "</tbody>";
+}
+
+function renderAvoided() {
+  const a = data.avoided;
+  document.getElementById("avoided-note").textContent =
+    `${a.count} of ${a.liquid_skips} tokens Vett skipped while they still had ≥ ${usd(a.min_liquidity)} liquidity later had their liquidity pulled, crashed 70%+ or died.`;
+  document.getElementById("avoided").innerHTML = a.examples.length
+    ? `<thead><tr><th>Token</th><th>Skipped</th><th>Then</th><th>Vett's reason</th></tr></thead><tbody>` +
+      a.examples.slice(0, 15).map(e => `<tr><td><a href="${GT(e.pool)}" target="_blank" rel="noopener">${esc(e.symbol || "?")}</a><div class="small muted">${usd(e.liquidity)} liq</div></td>
+        <td class="small">${when(e.at)}</td>
+        <td><span class="chip pill-bad">${LABEL[e.outcome]}</span><div class="small muted">${e.when === "now" ? "by now" : "within " + e.when}</div></td>
+        <td class="reason small">${esc(e.reason)}</td></tr>`).join("") + "</tbody>"
+    : `<tbody><tr><td class="muted">None measured yet.</td></tr></tbody>`;
+}
+
+function renderReasons() {
+  const max = Math.max(1, ...data.skip_reasons.map(r => r.count));
+  document.getElementById("reasons").innerHTML = data.skip_reasons.map(r =>
+    `<div class="row"><span>${esc(r.label)}</span><div class="bar"><span style="width:${100 * r.count / max}%"></span></div><span class="num muted">${r.count}</span></div>`).join("");
+}
+
+function renderAutopilot() {
+  const ap = data.autopilot;
+  const card = (title, m) => {
+    const ch = m.sol_in ? m.sol_out / m.sol_in - 1 : null;
+    return `<div class="panel"><div class="kpi-label">${title}</div>
+      <div class="big num ${ch == null ? "" : ch >= 0 ? "good" : "bad"}">${ch == null ? "–" : pct(ch)}</div>
+      <div class="small muted">${m.closed} closed (${m.wins} won) · ${sol(m.sol_in)} in → ${sol(m.sol_out)} out · ${m.open.length} open</div></div>`;
+  };
+  const b = ap.blocked;
+  document.getElementById("autopilot").innerHTML = card("Paper trading", ap.paper) + card("Live (mainnet)", ap.live) +
+    `<div class="panel"><div class="kpi-label">Buys blocked by the price guard</div><div class="big num">${b.count}</div>
+      <div class="small muted">${b.measured ? `1 h later: ${b.up} of ${b.measured} up, median ${pct(b.median_change)}` : "1 h result not measured yet"}</div></div>`;
+  const rows = [...ap.paper.open.map(p => ({ ...p, mode: "paper", status: "open" })), ...ap.live.open.map(p => ({ ...p, mode: "live", status: "open" })),
+    ...ap.paper.recent_closed.map(p => ({ ...p, mode: "paper", status: "closed" })), ...ap.live.recent_closed.map(p => ({ ...p, mode: "live", status: "closed" }))];
+  document.getElementById("positions").innerHTML = rows.length
+    ? `<thead><tr><th>Token</th><th>Mode</th><th>Status</th><th>In</th><th>Result</th><th>Exit</th></tr></thead><tbody>` +
+      rows.slice(0, 25).map(p => {
+        const res = p.status === "open"
+          ? `${pct(p.change)} vs entry${p.taken ? ` · ${sol(p.taken)} taken` : ""}`
+          : `${sol(p.sol_out)} (${pct(p.sol_out / p.sol_in - 1)})`;
+        return `<tr><td>${esc(p.symbol || "?")}</td><td><span class="chip">${p.mode}</span></td><td>${p.status}</td>
+          <td class="num">${sol(p.sol_in)}</td><td class="num">${res}</td><td class="reason small">${esc(p.exit || (p.trims ? p.trims + " profit-take(s)" : ""))}</td></tr>`;
+      }).join("") + "</tbody>"
+    : `<tbody><tr><td class="muted">No Autopilot trades yet.</td></tr></tbody>`;
+}
+
+function renderRecent() {
+  const fs = ["all", "buy", "watch", "skip"];
+  document.getElementById("action-filter").innerHTML = fs.map(f =>
+    `<button type="button" aria-pressed="${f === actionFilter}" data-f="${f}">${f === "all" ? "All" : ACT[f]}</button>`).join("");
+  document.querySelectorAll("#action-filter button").forEach(b => b.onclick = () => { actionFilter = b.dataset.f; renderRecent(); });
+  const rows = data.recent.filter(r => actionFilter === "all" || r.action === actionFilter).slice(0, 150);
+  document.getElementById("recent").innerHTML =
+    `<thead><tr><th>When</th><th>Token</th><th>Call</th><th>Score</th><th>Liq then</th><th>+1h</th><th>+6h</th><th>+24h</th><th>Now</th><th>Reason</th></tr></thead><tbody>` +
+    rows.map(r => `<tr><td class="small">${when(r.at)}</td>
+      <td>${r.pool ? `<a href="${GT(r.pool)}" target="_blank" rel="noopener">${esc(r.symbol || "?")}</a>` : esc(r.symbol || "?")}</td>
+      <td><span class="chip ${r.action}">${ACT[r.action]}</span></td><td class="num">${r.score}</td>
+      <td class="num">${usd(r.liquidity)}</td>
+      <td>${outcomeCell(r.o1h)}</td><td>${outcomeCell(r.o6h)}</td><td>${outcomeCell(r.o24h)}</td>
+      <td>${outcomeCell(r.now)}${r.now_liquidity != null ? `<div class="small muted">${usd(r.now_liquidity)} liq</div>` : ""}</td>
+      <td class="reason small">${esc(r.reason)}</td></tr>`).join("") + "</tbody>";
+}
+
+function renderFooter() {
+  const g = data.registry;
+  const tx = g.last_tx ? `<a href="https://solscan.io/tx/${g.last_tx}${g.cluster === "devnet" ? "?cluster=devnet" : ""}" target="_blank" rel="noopener">latest batch</a>` : "";
+  document.getElementById("footer").innerHTML =
+    `Every verdict is hashed and committed onchain before its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the vett_registry program (${esc(g.cluster || "devnet")}) ${tx}. ` +
+    `Prices and liquidity from CoinGecko / GeckoTerminal; outcomes measured live, or from 5-minute price candles where the scout wasn't running (price only). Updated ${ago(data.generated_at)}. Not financial advice.`;
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/report", { cache: "no-store" });
+    data = await r.json();
+    if (data.error) throw new Error(data.error);
+    document.getElementById("err").innerHTML = "";
+    document.getElementById("subtitle").textContent =
+      `Every new Solana pool the scout vetted since ${data.since ? when(data.since) : "–"}, and what happened next.`;
+    renderKpis(); renderCmp(); renderAvoided(); renderReasons(); renderAutopilot(); renderRecent(); renderFooter();
+  } catch (e) {
+    document.getElementById("err").innerHTML = `<div class="err">Couldn't load the report: ${esc(e.message)}</div>`;
+  }
+}
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

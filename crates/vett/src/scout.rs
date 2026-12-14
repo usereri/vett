@@ -75,6 +75,7 @@ impl Scout {
         let mut work = tokio::time::interval(Duration::from_secs(5));
         let mut report = tokio::time::interval(Duration::from_secs(600));
         let mut outcomes = tokio::time::interval(Duration::from_secs(300));
+        let mut snapshot = tokio::time::interval(Duration::from_secs(600));
         report.tick().await;
         let mut commit = tokio::time::interval(me.commit_every);
         commit.tick().await;
@@ -108,7 +109,19 @@ impl Scout {
                 }
                 _ = work.tick() => me.work().await,
                 _ = report.tick() => me.print_report(started).await,
-                _ = outcomes.tick() => if me.notifier.is_some() { me.measure_outcomes().await },
+                _ = outcomes.tick() => {
+                    if me.notifier.is_some() { me.measure_outcomes().await }
+                    match crate::outcomes::measure_verdicts(&me.store, &me.engine.cg).await {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!(n, "verdict outcomes measured"),
+                        Err(e) => tracing::warn!(error = %e, "verdict outcomes"),
+                    }
+                }
+                _ = snapshot.tick() => {
+                    if let Err(e) = crate::outcomes::refresh_now(&me.store, &me.engine.cg).await {
+                        tracing::warn!(error = %e, "pool snapshot");
+                    }
+                }
                 _ = commit.tick() => me.commit().await,
             }
         }

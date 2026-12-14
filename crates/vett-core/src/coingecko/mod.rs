@@ -255,13 +255,13 @@ impl CoinGecko {
         timeframe: &str,
         aggregate: u32,
         limit: u32,
+        token: Option<&str>,
     ) -> Result<CgResponse<JsonApi<Resource<OhlcvAttributes>>>, CgError> {
-        self.get(
-            &format!("/onchain/networks/{network}/pools/{pool}/ohlcv/{timeframe}"),
-            &[("aggregate", aggregate.to_string()), ("limit", limit.to_string())],
-            Some(Duration::from_secs(60)),
-        )
-        .await
+        let mut q = vec![("aggregate", aggregate.to_string()), ("limit", limit.to_string()), ("currency", "usd".to_string())];
+        if let Some(t) = token {
+            q.push(("token", t.to_string()));
+        }
+        self.get(&format!("/onchain/networks/{network}/pools/{pool}/ohlcv/{timeframe}"), &q, Some(Duration::from_secs(60))).await
     }
 
     /* ---------------- Onchain: tokens ---------------- */

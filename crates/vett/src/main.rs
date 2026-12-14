@@ -4,6 +4,8 @@ mod autopilot;
 mod blinks;
 mod bot;
 mod bot_autopilot;
+mod outcomes;
+mod web;
 mod registry;
 mod render;
 mod scout;
@@ -79,10 +81,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Fill verdict outcomes (+1h / +6h / +24h) that were never measured live, from price candles.
+    Backfill {
+        #[arg(long, env = "VETT_DB", default_value = "data/vett.db")]
+        db: String,
+    },
     /// Serve Blinks (Solana Actions): verdict cards with guarded buy buttons.
     Serve {
         #[arg(long, env = "VETT_HTTP_ADDR", default_value = "127.0.0.1:8787")]
         addr: String,
+        #[arg(long, env = "VETT_DB", default_value = "data/vett.db")]
+        db: String,
     },
     /// Autopilot tools: generate the master key, or dry-run a buy without spending.
     Autopilot {
@@ -172,8 +181,9 @@ async fn main() -> Result<()> {
             // Blinks server (optional): same process when VETT_HTTP_ADDR is set.
             if let Some(addr) = std::env::var("VETT_HTTP_ADDR").ok().filter(|a| !a.trim().is_empty()) {
                 let ctx = Arc::new(blinks::BlinkCtx::new(engine.clone()));
+                let web_store = store.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = blinks::serve(addr.trim(), ctx).await {
+                    if let Err(e) = blinks::serve(addr.trim(), ctx, web_store).await {
                         tracing::warn!(error = %e, "Blinks server stopped");
                     }
                 });
@@ -292,7 +302,18 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Spike { target } => spike::run(target).await?,
-        Cmd::Serve { addr } => blinks::serve(&addr, Arc::new(blinks::BlinkCtx::new(engine_from_env()?))).await?,
+        Cmd::Backfill { db } => {
+            let engine = engine_from_env()?;
+            let store = store::Store::open(&db).await?;
+            let (pools, n) = outcomes::backfill(&store, &engine.cg).await?;
+            println!("backfilled {n} outcomes from {pools} pools' price candles");
+            let snap = outcomes::refresh_now(&store, &engine.cg).await?;
+            println!("refreshed the current state of {snap} pools");
+        }
+        Cmd::Serve { addr, db } => {
+            let store = store::Store::open(&db).await?;
+            blinks::serve(&addr, Arc::new(blinks::BlinkCtx::new(engine_from_env()?)), store).await?
+        }
         Cmd::Autopilot { action, db } => match action {
             AutopilotCmd::Keygen => println!("VETT_MASTER_KEY={}", autopilot::keys::MasterKey::generate_base64()),
             AutopilotCmd::Reconcile => {

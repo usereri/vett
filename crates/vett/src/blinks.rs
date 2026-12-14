@@ -89,10 +89,14 @@ pub fn router(ctx: Arc<BlinkCtx>) -> Router {
         .with_state(ctx)
 }
 
-pub async fn serve(addr: &str, ctx: Arc<BlinkCtx>) -> anyhow::Result<()> {
+/// Serves Blinks plus the report page (`/`) from the same address.
+pub async fn serve(addr: &str, ctx: Arc<BlinkCtx>, store: crate::store::Store) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Blinks: http://{addr}{PATH}?mint=<mint>{}", ctx.public_url.as_deref().map(|u| format!(" (public: {u})")).unwrap_or_default());
-    axum::serve(listener, router(ctx)).await?;
+    println!(
+        "Report page: http://{addr}/ · Blinks: http://{addr}{PATH}?mint=<mint>{}",
+        ctx.public_url.as_deref().map(|u| format!(" (public: {u})")).unwrap_or_default()
+    );
+    axum::serve(listener, router(ctx).merge(crate::web::router(store))).await?;
     Ok(())
 }
 
