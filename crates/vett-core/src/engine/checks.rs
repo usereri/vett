@@ -543,7 +543,7 @@ fn token_age(c: &mut Ctx, rules: &Rules) {
     if let Some(age) = c.ev.facts.value::<i64>("pool.age_minutes") {
         let min = rules.min_age_minutes as i64;
         if age < min {
-            c.push("age", "Pool age", Status::Fail, -10, true, format!("{age} min old; your rules wait until {min} min."), k);
+            c.push("age", "Pool age", Status::Fail, -10, true, format!("{} old; your rules wait until {}.", age_text(age), age_text(min)), k);
         } else {
             c.push("age", "Pool age", Status::Pass, 0, false, format!("{} old.", age_text(age)), k);
         }
@@ -575,7 +575,7 @@ pub fn fmt_usd(v: f64) -> String {
     }
 }
 
-fn age_text(min: i64) -> String {
+pub fn age_text(min: i64) -> String {
     if min < 120 {
         format!("{min} min")
     } else if min < 48 * 60 {
@@ -679,12 +679,16 @@ mod tests {
     }
 
     #[test]
-    fn strict_drops_young_tokens_balanced_does_not() {
-        let e = ev("Mint1111", 20);
-        let strict = run_checks(&e, &Rules::preset(Preset::Strict));
-        assert!(strict.iter().any(|c| c.id == "age" && c.hard));
-        let balanced = run_checks(&e, &Rules::preset(Preset::Balanced));
-        assert!(balanced.iter().any(|c| c.id == "age" && c.status == Status::Pass));
+    fn presets_wait_longer_as_they_get_stricter() {
+        let age = |min, p| run_checks(&ev("Mint1111", min), &Rules::preset(p)).into_iter().find(|c| c.id == "age").unwrap();
+        // A 2-hour-old token: old enough for Degen only.
+        assert_eq!(age(120, Preset::Degen).status, Status::Pass);
+        assert!(age(120, Preset::Balanced).hard);
+        // A 1-day-old token: Balanced yes, Strict waits for 3 days.
+        assert_eq!(age(24 * 60, Preset::Balanced).status, Status::Pass);
+        let strict = age(24 * 60, Preset::Strict);
+        assert!(strict.hard && strict.detail.contains("3 days"), "{}", strict.detail);
+        assert_eq!(age(4 * 24 * 60, Preset::Strict).status, Status::Pass);
     }
 
     #[test]
@@ -698,9 +702,12 @@ mod tests {
 
     #[test]
     fn dust_warns_at_the_measured_break() {
-        assert_eq!(dust_warn_at(&Rules::preset(Preset::Degen)), 0.30);
-        assert_eq!(dust_warn_at(&Rules::preset(Preset::Balanced)), 0.30);
-        assert_eq!(dust_warn_at(&Rules::preset(Preset::Strict)), 0.125);
+        let mut r = Rules::preset(Preset::Degen);
+        r.max_dust_buy_share = 0.6;
+        assert_eq!(dust_warn_at(&r), 0.30);
+        // Every preset's limit is under the break now, so they warn at half their limit.
+        assert_eq!(dust_warn_at(&Rules::preset(Preset::Balanced)), 0.125);
+        assert_eq!(dust_warn_at(&Rules::preset(Preset::Strict)), 0.10);
     }
 
     #[test]

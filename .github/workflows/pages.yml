@@ -1,4 +1,4 @@
-# Publishes the track-record page to GitHub Pages. The page is static; it reads live data
+# Publishes the landing page (/) and the track-record page (/report/) to GitHub Pages. The page is static; it reads live data
 # from the scout's API (set the repository variable VETT_API_URL, default the Fly.io app).
 name: Pages
 
@@ -29,11 +29,12 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Build site
         run: |
-          mkdir -p _site
-          sed "s#<meta name=\"vett-api\" content=\"\">#<meta name=\"vett-api\" content=\"${VETT_API_URL}\">#" \
-            crates/vett/web/report.html > _site/index.html
-          grep -q "content=\"${VETT_API_URL}\"" _site/index.html
-          cp assets/bot/avatar.png _site/icon.png 2>/dev/null || true
+          mkdir -p _site/report
+          inject() { sed "s#<meta name=\"vett-api\" content=\"\">#<meta name=\"vett-api\" content=\"${VETT_API_URL}\">#" "$1" > "$2"; grep -q "content=\"${VETT_API_URL}\"" "$2"; }
+          inject crates/vett/web/landing.html _site/index.html
+          inject crates/vett/web/report.html _site/report/index.html
+          cp assets/bot/avatar.png _site/icon.png
+          cp assets/bot/avatar.png _site/report/icon.png
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:

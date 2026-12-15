@@ -2,7 +2,7 @@
 
 **Scouts every new Solana pool, vets the token in seconds, and keeps an honest, onchain track record. Powered by CoinGecko.**
 
-- **Track record (live):** https://usereri.github.io/vett/
+- **Website:** https://usereri.github.io/vett/ (how it works) · **Track record:** https://usereri.github.io/vett/report/
 - **Telegram bot:** [@vettSol_bot](https://t.me/vettSol_bot)
 - **Scout API and Blinks:** https://vett-scout.fly.dev
 
@@ -13,13 +13,25 @@ Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls 
 | | |
 |---|---|
 | **Scout** | Listens to CoinGecko's new-token WebSocket and polls the pools megafilter. Each token gets a cheap two-call screen; only survivors get the deep check. |
-| **Vetting engine** | About 20 checks: mint and freeze authority, Token-2022 extensions, liquidity and LP removals, top-10 and developer holdings, honeypot pattern, wash trading, bot "dust" buys, early-holder cash-outs, holder wallet intelligence, and AI judgments of the token's description (scam wording, impersonation). Presets: Degen, Balanced, Strict. |
+| **Vetting engine** | About 20 checks: mint and freeze authority, Token-2022 extensions, liquidity and LP removals, top-10 and developer holdings, honeypot pattern, wash trading, bot "dust" buys, early-holder cash-outs, holder wallet intelligence, and AI judgments of the token's description (scam wording, impersonation). Three conservative presets, below. |
 | **Wallet intelligence** | Profiles each token's largest holders with CoinGecko wallet PnL: fresh wallets holding the supply, look-alike wallet clusters (bundles or sniper farms), and wallets Vett has seen profit before earlier rugs. |
 | **Track record** | A public page with outcomes per call, rugs avoided, every call paginated and filterable, and a **Signals** tab that measures which checks actually predict rugs. The check weights were retuned from it. |
 | **Onchain proof** | Verdict batches are committed as Merkle roots to the `vett_registry` Anchor program on devnet. `vett verify <id>` proves any stored verdict against the chain. |
 | **Telegram bot** | BUY and WATCH alerts per chat and preset, `/vett <mint>` reports, 30 and 60-minute follow-ups that reply "no longer eligible" when a token turns. |
 | **Autopilot** | Opt-in agent wallet per user that buys BUY alerts through Jupiter, behind a price guard, with automatic exits. **Paper mode** trades on real quotes without signing anything. |
 | **Blinks** | Every verdict as a Solana Action with guarded buy buttons. |
+
+## Presets
+
+Most new pools are rugged within hours, so even the fastest preset waits, and Strict only considers tokens that have survived for days.
+
+| Preset | Token age | Liquidity | Top-10 holders | Developer | BUY at score |
+|---|---|---|---|---|---|
+| Degen | 1 h – 3 days | ≥ $25k | ≤ 30% | ≤ 3% | 80 |
+| Balanced (default) | 6 h – 7 days | ≥ $50k | ≤ 25% | ≤ 2% | 85 |
+| Strict | 3 – 30 days | ≥ $150k | ≤ 20% | ≤ 1% | 90 |
+
+All presets drop live mint or freeze authority, risky Token-2022 extensions, honeypot patterns and bot-sprayed "dust" buying. Verdicts before Dec 15 were made with the first, fast-entry rules (tokens from 15 minutes old); the track record labels them.
 
 ## How it uses CoinGecko
 
@@ -54,7 +66,7 @@ cargo build --release
 
 # Run the scout. With VETT_HTTP_ADDR set it also serves the track-record page.
 VETT_HTTP_ADDR=127.0.0.1:8787 ./target/release/vett scout
-# → open http://127.0.0.1:8787/
+# → open http://127.0.0.1:8787/ (landing) and http://127.0.0.1:8787/report (track record)
 ```
 
 The database (`data/vett.db`) and its migrations are created on first run.
@@ -115,7 +127,7 @@ fly deploy
 - Run only one scout per Telegram bot token. Two scouts polling the same bot conflict, so stop the local one.
 - `.github/workflows/fly.yml` redeploys on every push to `main` once the repository secret `FLY_API_TOKEN` is set (`fly tokens create deploy`).
 
-**Track-record page on GitHub Pages** (`.github/workflows/pages.yml`): publishes `crates/vett/web/report.html`, pointed at the scout's API. In the repository settings, set **Pages → Source: GitHub Actions**. If the scout runs elsewhere, set the repository variable `VETT_API_URL`. The API sends `Access-Control-Allow-Origin: *` for this.
+**Website on GitHub Pages** (`.github/workflows/pages.yml`): publishes the landing page (`crates/vett/web/landing.html`) at `/` and the track record (`report.html`) at `/report/`, both reading live numbers from the scout's API. In the repository settings, set **Pages → Source: GitHub Actions**. If the scout runs elsewhere, set the repository variable `VETT_API_URL`. The API sends `Access-Control-Allow-Origin: *` for this.
 
 ## Layout
 

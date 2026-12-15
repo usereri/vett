@@ -636,9 +636,9 @@ fn report_card_text(rows: &[AlertReport]) -> String {
     s
 }
 
-const PRESET_HELP: &str = "• <b>Degen</b>: liquidity ≥ $3k, top-10 ≤ 60%, at least 5 min old, buy at score 60\n\
-• <b>Balanced</b>: liquidity ≥ $8k, top-10 ≤ 45%, dev ≤ 8%, at least 15 min old, buy at 75\n\
-• <b>Strict</b>: liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, at least 1 h old, GeckoTerminal trust score ≥ 50, buy at 85\n\
+const PRESET_HELP: &str = "• <b>Degen</b>: tokens 1 h to 3 days old, liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, buy at score 80\n\
+• <b>Balanced</b>: tokens 6 h to 7 days old, liquidity ≥ $50k, top-10 ≤ 25%, dev ≤ 2%, buy at 85\n\
+• <b>Strict</b>: tokens 3 to 30 days old that survived their launch, liquidity ≥ $150k, top-10 ≤ 20%, dev ≤ 1%, buy at 90\n\
 All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns. You can also hide pump\u{200B}.fun launches.";
 
 fn rules_text(p: &ChatPrefs) -> String {
@@ -650,7 +650,7 @@ fn rules_text(p: &ChatPrefs) -> String {
          • top-10 holders ≤ {:.0}%\n\
          • developer holding ≤ {:.0}%\n\
          • ≥ {} trades in the last hour, at most {:.0}% of buys under $1\n\
-         • token at least {} min old\n\
+         • token {} to {} old\n\
          • GeckoTerminal trust score ≥ {:.0} ({})\n\
          • pump\u{200B}.fun launches: {}\n\
          • buy-eligible at score ≥ {}",
@@ -662,9 +662,10 @@ fn rules_text(p: &ChatPrefs) -> String {
         r.max_dev_holding_pct,
         r.min_tx_1h,
         r.max_dust_buy_share * 100.0,
-        r.min_age_minutes,
+        vett_core::engine::checks::age_text(r.min_age_minutes as i64),
+        vett_core::engine::checks::age_text((r.max_pool_age_hours * 60.0) as i64),
         r.min_gt_score,
-        if r.gt_score_hard { "required" } else { "warning only" },
+        if r.gt_score_hard { "required" } else { "shown, not scored" },
         if r.block_pumpfun { "hidden" } else { "shown" },
         r.min_buy_score
     )

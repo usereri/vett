@@ -31,7 +31,9 @@ use solana_sdk::transaction::{Transaction, VersionedTransaction};
 use sqlx::Row;
 use tokio::sync::Mutex;
 use vett_core::autopilot::exits::{self, PROFILES};
-use vett_core::autopilot::{ExitAction, GuardInput, GuardLimits, GuardResult, Snapshot, check_price_guard, next_exit};
+use vett_core::autopilot::{
+    ExitAction, ExitTrigger, GuardInput, GuardLimits, GuardResult, ProfitCheck, Snapshot, check_price_guard, check_profit, next_exit,
+};
 use vett_core::coingecko::CoinGecko;
 use vett_core::coingecko::types::num;
 use vett_core::engine::{Preset, Vetting};
@@ -821,6 +823,28 @@ impl Autopilot {
             if p.next_exit_at.is_some_and(|t| t > now()) {
                 continue;
             }
+            // A take-profit must be real: a pool drained on one side shows an absurd price (and
+            // liquidity valued at it), while a sale returns almost nothing. Ask Jupiter first.
+            let action = match action.trigger() {
+                ExitTrigger::TakeProfit { change, .. } => {
+                    let target = profile.trims.get(p.trims_done).map(|t| t.gain).unwrap_or(change);
+                    match self.realizable_gain(&p, &action).await {
+                        Ok(real) => match check_profit(real, target) {
+                            ProfitCheck::Take => action,
+                            ProfitCheck::Wait => {
+                                tracing::info!(mint = %p.mint, shown = change, real, "take-profit not realisable yet, waiting");
+                                continue;
+                            }
+                            ProfitCheck::Unreal => ExitAction::All(ExitTrigger::PriceUnreal { shown: change, real }),
+                        },
+                        Err(e) => {
+                            tracing::info!(mint = %p.mint, error = %e, "take-profit: no quote, waiting");
+                            continue;
+                        }
+                    }
+                }
+                _ => action,
+            };
             let reason = action.trigger().to_string();
             tracing::info!(chat = p.chat_id, mint = %p.mint, %reason, paper = p.paper, "exit triggered");
             let fraction = match action {
@@ -838,6 +862,21 @@ impl Autopilot {
             events.push(ExitEvent { position: p, trigger: reason, result: result.map_err(|e| e.to_string()) });
         }
         Ok(events)
+    }
+
+    /// The gain a sale for `action` would actually realise, from a Jupiter quote, against the
+    /// SOL those tokens cost.
+    async fn realizable_gain(&self, p: &Position, action: &ExitAction) -> Result<f64> {
+        let amount = match action {
+            ExitAction::Part { fraction, .. } => ((p.tokens_raw as f64 * fraction).round() as u64).min(p.tokens_left),
+            ExitAction::All(_) => p.tokens_left,
+        };
+        if amount == 0 || p.tokens_raw == 0 {
+            bail!("no tokens to quote");
+        }
+        let quote = self.jup.quote(&p.mint, SOL_MINT, amount, SELL_SLIPPAGE_BPS).await.map_err(|e| anyhow!("no Jupiter route: {e}"))?;
+        let cost = p.sol_in_lamports as f64 * amount as f64 / p.tokens_raw as f64;
+        Ok(quote.out_amount_u64() as f64 / cost - 1.0)
     }
 
     /// Fills in the market price 1 h after each guard-blocked buy (one batched call when due).

@@ -138,7 +138,7 @@
 <body>
 <div class="top">
   <div class="wrap">
-    <a class="brand" href="#overview"><span class="mark">V</span>Vett</a>
+    <a class="brand" href=".." title="About Vett"><span class="mark">V</span>Vett</a>
     <nav aria-label="Sections">
       <a href="#overview">Overview</a>
       <a href="#calls">Calls</a>
@@ -342,7 +342,7 @@ function cell(o) {
 /* ---------- Overview ---------- */
 function renderOverview() {
   document.getElementById("lede").textContent =
-    `Vett has vetted ${data.tokens.toLocaleString()} new Solana pools since ${when(data.since)}. Each call is committed onchain before the outcome is known, then tracked for 24 hours.`;
+    `Vett has vetted ${data.tokens.toLocaleString()} new Solana pools since ${when(data.since)}. Each call is committed onchain before the outcome is known, then tracked for 24 hours. Calls before Dec 15 used the first, fast-entry rules (tokens from 15 minutes old); their results are why every preset now waits longer.`;
   const h24 = data.horizons.find(x => x.horizon === "24h").actions;
   const by = a => h24.find(x => x.action === a) || { bad: 0, measured: 0 };
   const b = by("buy"), s = by("skip");
@@ -554,11 +554,13 @@ function renderMethod() {
     <p>Price and liquidity are read at <strong>+1 h, +6 h and +24 h</strong>, and the current state of recent pools every 10 minutes. A live reading counts only if it lands within a quarter of the horizon (15 min for +1 h). Gaps, for example while the scout was offline, are filled from 5-minute price candles; those judge price only, since candles carry no liquidity.</p>
     <h3>“Rugs avoided”</h3>
     <p>Only skips of tokens that still had <strong>≥ ${usd(data.avoided.min_liquidity)}</strong> of liquidity at the call. Pools that were already empty aren't counted as wins.</p>
+    <h3>Rules versions</h3>
+    <p>Until Dec 15 the scout judged tokens from 15 minutes old with $8k of liquidity. Those calls are most of this page, and their BUYs mostly rugged within a day. Since Dec 15 the presets are conservative: Degen waits 1 hour and wants $25k, Balanced 6 hours and $50k, Strict 3 days and $150k.</p>
     <h3>Tuned on this data</h3>
     <p>On Dec 15 the check weights were retuned from the Signals tab. <strong>Stronger:</strong> the dust-buy warning now starts at 30% of buys, where outcomes split (62% against 38% went bad), and costs 20 points instead of 10. An unclear impersonation reading costs 10 (flagged tokens: 1.16× the rug rate and −66% by 24 h). <strong>Weaker:</strong> a low GeckoTerminal trust score and missing project links cost nothing now, and thin liquidity costs 3, because flagged tokens did no worse. <strong>Kept:</strong> top-10 concentration (flagged tokens fell 48% by 24 h against 17%). Wash trading stays too: flagged tokens rarely rug, but they rarely rise either. Replayed over past Balanced verdicts, BUYs that went bad fell from 70% to 64%, and their 24 h median went from −17% to −4%. That replay is in-sample, so the Signals tab keeps measuring.</p>
     <h3>Proof</h3>
     <p>Every verdict is hashed and committed onchain <strong>before</strong> its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the <code>vett_registry</code> program (${esc(g.cluster || "devnet")}). See ${tx}.</p>`;
-  document.getElementById("footer").innerHTML = `Data from CoinGecko / GeckoTerminal. Not financial advice.`;
+  document.getElementById("footer").innerHTML = `Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> (onchain API) and Solana. Research, not financial advice.`;
 }
 
 async function load() {

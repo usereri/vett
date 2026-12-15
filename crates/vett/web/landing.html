@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vett: token research agent</title>
+<meta name="description" content="Vett is an AI research agent for long-tail Solana tokens. It reads CoinGecko onchain data, decides, commits each verdict onchain, and grades itself in public.">
+<!-- API origin: empty when served by Vett itself; the GitHub Pages build fills it in. -->
+<meta name="vett-api" content="">
+<link rel="icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #f6f6f3; --panel: #ffffff; --sunken: #efefeb; --text: #16181a; --muted: #5f666f; --faint: #8b929b; --line: #e4e4df;
+    --good: #157347; --good-bg: #e3f3ea; --bad: #b42318; --bad-bg: #fbe9e7; --accent: #2f45d1; --accent-bg: #e9ecfc;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1113; --panel: #171a1d; --sunken: #1d2125; --text: #eceef0; --muted: #a0a7b0; --faint: #6f7680; --line: #262a2f;
+      --good: #4cc38a; --good-bg: #13281e; --bad: #ff8274; --bad-bg: #2e1715; --accent: #8d9dff; --accent-bg: #1e2340; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  p { margin: 0; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  .num { font-variant-numeric: tabular-nums; }
+  code { font-family: var(--mono); font-size: 13px; background: var(--sunken); padding: 1px 6px; border-radius: 5px; }
+
+  .top { border-bottom: 1px solid var(--line); }
+  .top .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
+  .brand:hover { text-decoration: none; }
+  .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 14px; font-weight: 700; }
+  .top nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
+  .top nav a { padding: 7px 12px; border-radius: 8px; color: var(--muted); font-size: 14px; font-weight: 500; }
+  .top nav a:hover { background: var(--sunken); color: var(--text); text-decoration: none; }
+
+  main { padding: 72px 0 40px; display: flex; flex-direction: column; gap: 88px; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--faint); }
+  .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.03; letter-spacing: -0.04em; margin: 14px 0 20px; max-width: 16ch; }
+  .hero p.lead { font-size: 19px; color: var(--muted); max-width: 60ch; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 30px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .btn:hover { text-decoration: none; border-color: var(--faint); }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+  .stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-top: 48px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
+  .stat .v { font-size: 32px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; margin: 8px 0 4px; }
+  .stat .s { font-size: 13px; color: var(--muted); }
+
+  section h2 { font-size: clamp(26px, 3.4vw, 34px); letter-spacing: -0.03em; line-height: 1.15; margin: 10px 0 12px; }
+  section > p.sub { color: var(--muted); max-width: 66ch; margin-bottom: 28px; font-size: 17px; }
+
+  .loop { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); counter-reset: step; }
+  .step { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; position: relative; }
+  .step::before { counter-increment: step; content: counter(step); font: 600 12px var(--mono); color: var(--accent); background: var(--accent-bg); border-radius: 6px; padding: 2px 7px; }
+  .step h3 { font-size: 16px; margin: 12px 0 6px; }
+  .step p { font-size: 14px; color: var(--muted); line-height: 1.5; }
+
+  .table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; font-weight: 600; color: var(--faint); letter-spacing: 0.03em; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  td .ep { display: block; margin-top: 4px; font-weight: 400; }
+  td .ep code { font-size: 11.5px; }
+  td.ins { color: var(--muted); min-width: 260px; }
+
+  .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+  .card h3 { font-size: 17px; margin: 0 0 8px; }
+  .card p { color: var(--muted); font-size: 15px; }
+  .card .more { display: inline-block; margin-top: 12px; font-size: 14px; font-weight: 500; }
+
+  .presets td:first-child { white-space: nowrap; }
+  .chip { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--muted); }
+
+  footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--faint); font-size: 13px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; }
+  @media (max-width: 640px) { main { padding-top: 44px; gap: 64px; } th, td { padding: 12px 14px; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><span class="mark">V</span>Vett</a>
+    <nav aria-label="Links">
+      <a href="report">Track record</a>
+      <a href="#coingecko">CoinGecko</a>
+      <a href="#solana">Solana</a>
+      <a href="https://github.com/usereri/vett" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</div>
+
+<main class="wrap">
+  <div class="hero">
+    <div class="eyebrow">Research agent for long-tail Solana tokens</div>
+    <h1>Due diligence on every new token, graded in public.</h1>
+    <p class="lead">Thousands of tokens launch on Solana every day, and most are traps. Vett is an agent that reads CoinGecko's onchain data for each one, weighs the evidence, and makes a call it can't take back: every verdict is committed to Solana before the outcome is known, then measured.</p>
+    <div class="cta">
+      <a class="btn primary" href="report">See the track record →</a>
+      <a class="btn" href="https://t.me/vettSol_bot" target="_blank" rel="noopener">Telegram bot</a>
+      <a class="btn" href="https://github.com/usereri/vett" target="_blank" rel="noopener">Source code</a>
+    </div>
+    <div class="stats" id="stats" aria-label="Live numbers"></div>
+  </div>
+
+  <section>
+    <div class="eyebrow">How the agent works</div>
+    <h2>A loop that checks its own work</h2>
+    <p class="sub">No step depends on trust: each verdict cites the data it used, is fixed onchain, and is scored against what actually happened.</p>
+    <div class="loop">
+      <div class="step"><h3>Discover</h3><p>New pools from CoinGecko's new-token stream and the pools megafilter, screened server-side by liquidity, age and holder concentration.</p></div>
+      <div class="step"><h3>Gather evidence</h3><p>Token security, pool trades, liquidity events, top holders and traders, holder wallet histories, and the mint account read onchain.</p></div>
+      <div class="step"><h3>Decide</h3><p>About 20 checks and an AI reading of the token's description become a score and a call: BUY, WATCH or SKIP, with the reasons.</p></div>
+      <div class="step"><h3>Commit</h3><p>Verdicts are hashed into a Merkle tree; its root goes to the <code>vett_registry</code> program before anyone knows how the token does.</p></div>
+      <div class="step"><h3>Measure</h3><p>Price and liquidity at +1 h, +6 h and +24 h: liquidity pulled, crashed, dead or alive. Gaps are filled from price candles.</p></div>
+      <div class="step"><h3>Learn</h3><p>The Signals view measures which checks actually predict a rug or a price drop; the check weights are retuned from it.</p></div>
+    </div>
+  </section>
+
+  <section id="coingecko">
+    <div class="eyebrow">CoinGecko API</div>
+    <h2>Raw onchain data in, judgments out</h2>
+    <p class="sub">Every call is on the <code>solana</code> network of CoinGecko's onchain (GeckoTerminal) API. The value is in what Vett computes from combining them.</p>
+    <div class="table"><div class="scroll"><table>
+      <thead><tr><th>Data</th><th>What Vett derives from it</th></tr></thead>
+      <tbody>
+        <tr><td>New tokens and megafilter<span class="ep"><code>WebSocket OnchainNewToken</code> <code>/onchain/pools/megafilter</code></span></td>
+          <td class="ins">The intake. Each preset's thresholds become megafilter parameters, so only pools that could pass come back. Strict asks for pools that have already survived for days.</td></tr>
+        <tr><td>Token info<span class="ep"><code>/tokens/{address}/info</code></span></td>
+          <td class="ins">Mint and freeze authority, developer holding, socials and the description, which an AI model reads for scam wording and impersonation.</td></tr>
+        <tr><td>Pool trades<span class="ep"><code>/pools/{pool}/trades</code></span></td>
+          <td class="ins"><b>Real buyers:</b> the share of buys under $1 that bots spray to fake activity; the strongest rug predictor in Vett's data. Also wash trading (busiest wallets' share) and whether anyone but the developer can sell.</td></tr>
+        <tr><td>Liquidity events<span class="ep"><code>/pools/{pool}/liquidity_events</code></span></td>
+          <td class="ins">Liquidity already removed, as a share of peak: the rug in progress.</td></tr>
+        <tr><td>Top traders<span class="ep"><code>/tokens/{address}/top_traders</code></span></td>
+          <td class="ins"><b>Early holders cashing out:</b> traders who sold more than they ever bought on a DEX, as a share of supply and of the pool's liquidity.</td></tr>
+        <tr><td>Top holders + wallet PnL<span class="ep"><code>/tokens/{address}/top_holders</code> <code>/wallets/{address}/pnl</code></span></td>
+          <td class="ins"><b>Who really holds it:</b> fresh wallets that have traded almost nothing else (a team allocation in disguise), and look-alike wallet clusters (bundles, or one sniper running many wallets).</td></tr>
+        <tr><td>Pools, many at once<span class="ep"><code>/pools/multi/{addresses}</code></span></td>
+          <td class="ins">Outcomes for every verdict at +1 h, +6 h, +24 h in batched calls; the "now" view of recent pools.</td></tr>
+        <tr><td>Price candles<span class="ep"><code>/pools/{pool}/ohlcv/minute</code></span></td>
+          <td class="ins">Backfills outcomes the agent missed while offline, from 5-minute candles at the exact horizon.</td></tr>
+        <tr><td>Latest trade and simple price<span class="ep"><code>/simple/networks/solana/token_price</code></span></td>
+          <td class="ins">The reference for the price guard: a Jupiter quote too far from the market isn't executed.</td></tr>
+      </tbody>
+    </table></div></div>
+  </section>
+
+  <section id="solana">
+    <div class="eyebrow">Solana</div>
+    <h2>Onchain checks, an onchain record</h2>
+    <p class="sub">Vett reads the chain to verify what an API can't, and writes to it so its record can't be edited later.</p>
+    <div class="cards">
+      <div class="card"><h3>Mint inspection</h3><p>RPC reads of the mint account: mint and freeze authority, risky Token-2022 extensions, the largest holders and their owners, the developer's real balance.</p></div>
+      <div class="card"><h3>Verdict registry</h3><p>An Anchor program on devnet stores a Merkle root per batch of verdicts. Any single verdict can be proven against it with <code>vett verify</code>.</p>
+        <a class="more" href="https://explorer.solana.com/address/8RCE1bZpvNC9jUa4aZra6c9SbjSuQxRac63SYvKYnpvz?cluster=devnet" target="_blank" rel="noopener">View the program →</a></div>
+      <div class="card"><h3>Autopilot</h3><p>Optional: a per-user agent wallet that acts on BUY calls through Jupiter, behind a price guard, with stop-loss and profit-taking exits. Paper mode, on real quotes, is the default way to try it.</p></div>
+      <div class="card"><h3>Blinks</h3><p>Every verdict as a Solana Action: a shareable card whose buy buttons stay disabled, with the reason, unless Vett rates the token BUY.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Presets</div>
+    <h2>Patience is the main filter</h2>
+    <p class="sub">Most new pools are rugged within hours, so even the fastest preset waits. Strict only considers tokens that have survived for days.</p>
+    <div class="table presets"><div class="scroll"><table>
+      <thead><tr><th>Preset</th><th>Token age</th><th>Liquidity</th><th>Top-10 holders</th><th>Developer</th><th>BUY at score</th></tr></thead>
+      <tbody>
+        <tr><td>Degen</td><td>1 h – 3 days</td><td>≥ $25k</td><td>≤ 30%</td><td>≤ 3%</td><td>80</td></tr>
+        <tr><td>Balanced</td><td>6 h – 7 days</td><td>≥ $50k</td><td>≤ 25%</td><td>≤ 2%</td><td>85</td></tr>
+        <tr><td>Strict</td><td>3 – 30 days</td><td>≥ $150k</td><td>≤ 20%</td><td>≤ 1%</td><td>90</td></tr>
+      </tbody>
+    </table></div></div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> (onchain API) and Solana. Research, not financial advice.</span>
+    <span><a href="report">Track record</a> · <a href="https://t.me/vettSol_bot" target="_blank" rel="noopener">@vettSol_bot</a> · <a href="https://github.com/usereri/vett" target="_blank" rel="noopener">GitHub</a></span>
+  </div>
+</footer>
+
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+async function stats() {
+  const el = document.getElementById("stats");
+  try {
+    const api = (document.querySelector('meta[name="vett-api"]')?.content || "").replace(/\/$/, "");
+    const d = await (await fetch(`${api}/api/report`, { cache: "no-store" })).json();
+    if (d.error) throw new Error(d.error);
+    const a = d.avoided, s = d.signals, m = d.wallet_memory;
+    const items = [
+      ["Tokens vetted", d.tokens.toLocaleString(), `since ${new Date(d.since * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}`],
+      ["Verdicts onchain", d.registry.verdicts.toLocaleString(), `in ${d.registry.batches} batches on ${esc(d.registry.cluster || "devnet")}`],
+      ["Rugs avoided", a.count.toLocaleString(), `liquid tokens skipped that later went bad`],
+      ["Holder wallets profiled", (m?.recorded ?? 0).toLocaleString(), `across ${(m?.tokens ?? 0).toLocaleString()} tokens`],
+    ];
+    el.innerHTML = items.map(([l, v, sub]) => `<div class="stat"><div class="eyebrow">${esc(l)}</div><div class="v num">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join("");
+  } catch (e) {
+    el.innerHTML = "";
+  }
+}
+stats();
+</script>
+</body>
+</html>

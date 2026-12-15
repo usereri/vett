@@ -103,6 +103,9 @@ pub enum ExitTrigger {
     TakeProfit { change: f64, step: usize, of: usize },
     Trailing { from_peak: f64, change: f64 },
     MaxHold { hours: f64 },
+    /// The pool's price shows a big gain a sale can't realise: one side of the pool was drained,
+    /// which inflates the quoted price (and the USD liquidity valued at it).
+    PriceUnreal { shown: f64, real: f64 },
 }
 
 impl std::fmt::Display for ExitTrigger {
@@ -118,6 +121,12 @@ impl std::fmt::Display for ExitTrigger {
                 write!(f, "trailing stop: {:.0}% below the peak, {:+.0}% vs entry", from_peak * 100.0, change * 100.0)
             }
             Self::MaxHold { hours } => write!(f, "max hold: held {hours:.1} h"),
+            Self::PriceUnreal { shown, real } => write!(
+                f,
+                "liquidity drained: the pool shows {:+.0}% but a sale returns {:+.0}%, so the price isn't real",
+                shown * 100.0,
+                real * 100.0
+            ),
         }
     }
 }
@@ -171,6 +180,28 @@ pub fn next_exit(s: &Snapshot, p: &ExitProfile) -> Option<ExitAction> {
         }
     }
     (s.held_secs >= p.max_hold_secs).then(|| ExitAction::All(ExitTrigger::MaxHold { hours: s.held_secs as f64 / 3600.0 }))
+}
+
+/// What to do with a take-profit once a quote says what selling actually returns. `shown` is the
+/// pool price's gain, `real` the quote's gain on the tokens being sold, `target` the trim's gain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProfitCheck {
+    /// The gain is real: take the profit.
+    Take,
+    /// The gain isn't there yet (a stale or thin price): wait for the next check.
+    Wait,
+    /// A sale loses money while the pool shows a profit: the pool was drained. Sell everything.
+    Unreal,
+}
+
+pub fn check_profit(real: f64, target: f64) -> ProfitCheck {
+    if real >= target * 0.5 {
+        ProfitCheck::Take
+    } else if real < 0.0 {
+        ProfitCheck::Unreal
+    } else {
+        ProfitCheck::Wait
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +259,15 @@ mod tests {
         assert_eq!(ExitTrigger::StopLoss { change: -0.32 }.to_string(), "stop-loss: price -32% vs entry");
         assert_eq!(profile("normal").describe(), "stop −30%, +30% sell 33%, +60% sell 33%, rest trails 25% below peak, max 4 h");
         assert_eq!(profile("tight").describe(), "stop −20%, +25% sell 50%, +50% sell the rest, max 2 h");
+    }
+
+    #[test]
+    fn take_profit_needs_a_real_gain() {
+        assert_eq!(check_profit(0.45, 0.5), ProfitCheck::Take);
+        assert_eq!(check_profit(0.10, 0.5), ProfitCheck::Wait);
+        // DEFIB: the pool showed +1,219,767% while a sale returned -99%.
+        assert_eq!(check_profit(-0.99, 0.5), ProfitCheck::Unreal);
+        let t = ExitTrigger::PriceUnreal { shown: 12197.67, real: -0.99 };
+        assert!(t.to_string().starts_with("liquidity drained"));
     }
 }

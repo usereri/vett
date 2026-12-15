@@ -20,6 +20,7 @@ use crate::outcomes::classify;
 use crate::store::{Store, now};
 
 const PAGE: &str = include_str!("../web/report.html");
+const LANDING: &str = include_str!("../web/landing.html");
 /// "Avoided" needs at least this much liquidity at the verdict.
 const AVOIDED_MIN_LIQ: f64 = 5_000.0;
 // Rows sent to the page, which paginates and filters them client-side.
@@ -27,7 +28,7 @@ const RECENT_ROWS: usize = 5000;
 
 pub fn router(store: Store) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(PAGE) }))
+        .route("/", get(|| async { Html(LANDING) }))
         .route("/report", get(|| async { Html(PAGE) }))
         .route("/api/report", get(report))
         .with_state(store)
