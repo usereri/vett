@@ -13,3 +13,4 @@ next-env.d.ts
 data/
 .DS_Store
 target/
+brag-output/
