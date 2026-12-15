@@ -170,6 +170,7 @@ fn liquidity(c: &mut Ctx, rules: &Rules) {
         Some(r) if r < rules.min_liquidity_usd * 2.0 => c.push(
             "liquidity",
             "Pool liquidity",
+            // Measured: no rug edge (0.97×) and no extra 24 h price drop, so a light penalty only.
             Status::Warn,
             -3,
             false,

@@ -364,9 +364,8 @@ async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> a
             continue;
         }
         let went_bad = os.iter().any(|o| bad(o.label));
-        // Price move by 24 h (else the latest horizon measured): a check can protect against a
-        // slow bleed without predicting an outright rug.
-        let moved = ["24h", "6h", "1h"].iter().find_map(|h| outcomes.get(&(id, h.to_string())).and_then(|o| o.change));
+        // Price move at 24 h: a check can protect against a slow bleed without predicting a rug.
+        let moved = outcomes.get(&(id, "24h".to_string())).and_then(|o| o.change);
         tokens += 1;
         tokens_bad += went_bad as usize;
         let checks: Vec<Value> = serde_json::from_str(&r.get::<String, _>("checks_json")).unwrap_or_default();
