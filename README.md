@@ -1,8 +1,12 @@
 # Vett
 
+[![CI](https://github.com/usereri/vett/actions/workflows/ci.yml/badge.svg)](https://github.com/usereri/vett/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Telegram](https://img.shields.io/badge/Telegram-@vettSol__bot-229ED9?logo=telegram&logoColor=white)](https://t.me/vettSol_bot)
+
 **A research agent for Solana's long tail.** Vett vets new tokens with CoinGecko's onchain data, cites the source of every number, and commits each verdict to Solana before the outcome is known, so its track record can't be edited after the fact.
 
-**Website:** https://usereri.github.io/vett/ · **Track record:** https://usereri.github.io/vett/report/ · **Telegram:** [@vettSol_bot](https://t.me/vettSol_bot)
+> **▶ Try it now: open [@vettSol_bot](https://t.me/vettSol_bot) in Telegram and send `/start`.** It runs 24/7 on Fly.io; nothing to install, no API key.
+>
+> **Website:** https://usereri.github.io/vett/ · **Track record:** https://usereri.github.io/vett/report/
 
 ## Use it (no setup)
 

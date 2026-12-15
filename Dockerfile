@@ -5,8 +5,11 @@ FROM rust:1-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+# Cargo trusts file timestamps, and the cached target dir may hold a newer build from another
+# checkout: always recompile Vett's own crates (dependencies stay cached).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
+    touch crates/vett/src/main.rs crates/vett-core/src/lib.rs && \
     cargo build --release --locked -p vett && cp target/release/vett /usr/local/bin/vett
 
 FROM debian:bookworm-slim

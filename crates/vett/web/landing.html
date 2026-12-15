@@ -4,24 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vett: token research agent</title>
-<meta name="description" content="Vett is an AI research agent for long-tail Solana tokens. It reads CoinGecko onchain data, decides, commits each verdict onchain, and grades itself in public.">
+<meta name="description" content="Vett is a research agent for long-tail Solana tokens. It reads CoinGecko onchain data, decides, commits each verdict onchain, and grades itself in public. Try it on Telegram: @vettSol_bot.">
 <!-- API origin: empty when served by Vett itself; the GitHub Pages build fills it in. -->
 <meta name="vett-api" content="">
 <link rel="icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #f6f6f3; --panel: #ffffff; --sunken: #efefeb; --text: #16181a; --muted: #5f666f; --faint: #8b929b; --line: #e4e4df;
-    --good: #157347; --good-bg: #e3f3ea; --bad: #b42318; --bad-bg: #fbe9e7; --accent: #2f45d1; --accent-bg: #e9ecfc;
+    --bg: #f7f7f4; --panel: #ffffff; --sunken: #efefea; --text: #14161a; --muted: #5c636d; --faint: #8a919a; --line: #e3e3dd;
+    --good: #157347; --good-bg: #e2f3e9; --warn: #8a5a00; --warn-bg: #fbf0d6; --bad: #b42318; --bad-bg: #fbe9e7;
+    --accent: #6d3fe0; --accent-bg: #efe9fd;
+    /* Brand accents: Solana purple → teal, CoinGecko green, Telegram blue. */
+    --sol-a: #9945ff; --sol-b: #14c88a; --cg: #5d9e1d; --cg-bg: #eef7e3; --tg: #229ed9; --tg-bg: #e4f3fb;
     --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    --radius: 12px;
+    --radius: 14px;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #0f1113; --panel: #171a1d; --sunken: #1d2125; --text: #eceef0; --muted: #a0a7b0; --faint: #6f7680; --line: #262a2f;
-      --good: #4cc38a; --good-bg: #13281e; --bad: #ff8274; --bad-bg: #2e1715; --accent: #8d9dff; --accent-bg: #1e2340; }
+    :root { --bg: #0e1013; --panel: #16191d; --sunken: #1c2024; --text: #eceef1; --muted: #a0a7b0; --faint: #6f7680; --line: #262a30;
+      --good: #4cc38a; --good-bg: #12271d; --warn: #f0b94b; --warn-bg: #2b2210; --bad: #ff8274; --bad-bg: #2e1715;
+      --accent: #b39bff; --accent-bg: #241c3d; --sol-b: #2ee6a6; --cg: #9bd85a; --cg-bg: #1a2612; --tg: #5cc2f2; --tg-bg: #13232d; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); }
@@ -30,63 +34,109 @@
   p { margin: 0; }
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
   .num { font-variant-numeric: tabular-nums; }
-  code { font-family: var(--mono); font-size: 13px; background: var(--sunken); padding: 1px 6px; border-radius: 5px; }
+  code { font-family: var(--mono); font-size: 0.86em; background: var(--sunken); padding: 1px 6px; border-radius: 5px; }
+  .grad { background: linear-gradient(100deg, var(--sol-a), var(--sol-b)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
-  .top { border-bottom: 1px solid var(--line); }
-  .top .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
+  /* Top bar */
+  .top { border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); }
+  .top .wrap { display: flex; align-items: center; gap: 20px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; color: var(--text); }
   .brand:hover { text-decoration: none; }
-  .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--text); color: var(--bg); display: grid; place-items: center; font-size: 14px; font-weight: 700; }
-  .top nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
-  .top nav a { padding: 7px 12px; border-radius: 8px; color: var(--muted); font-size: 14px; font-weight: 500; }
+  .mark { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, var(--sol-a), var(--sol-b)); color: #fff; display: grid; place-items: center; font-size: 15px; font-weight: 800; }
+  .top nav { margin-left: auto; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .top nav a { padding: 7px 12px; border-radius: 8px; color: var(--muted); font-size: 14px; font-weight: 500; white-space: nowrap; }
   .top nav a:hover { background: var(--sunken); color: var(--text); text-decoration: none; }
 
-  main { padding: 72px 0 40px; display: flex; flex-direction: column; gap: 88px; }
-  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--faint); }
-  .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.03; letter-spacing: -0.04em; margin: 14px 0 20px; max-width: 16ch; }
-  .hero p.lead { font-size: 19px; color: var(--muted); max-width: 60ch; }
-  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 30px; }
-  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; font-size: 15px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
-  .btn:hover { text-decoration: none; border-color: var(--faint); }
-  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  main { padding: 64px 0 40px; display: flex; flex-direction: column; gap: 96px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+  .eyebrow.sol { color: var(--accent); } .eyebrow.cg { color: var(--cg); } .eyebrow.tg { color: var(--tg); }
 
-  .stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-top: 48px; }
-  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
-  .stat .v { font-size: 32px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; margin: 8px 0 4px; }
+  /* Hero */
+  .hero { position: relative; }
+  .hero::before { content: ""; position: absolute; inset: -80px -40px auto auto; width: 460px; height: 460px; border-radius: 50%; z-index: -1;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--sol-a) 22%, transparent), transparent); filter: blur(10px); }
+  .hero h1 { font-size: clamp(38px, 6.4vw, 64px); line-height: 1.02; letter-spacing: -0.045em; margin: 16px 0 22px; max-width: 15ch; font-weight: 800; }
+  .hero p.lead { font-size: 19px; color: var(--muted); max-width: 58ch; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 32px; }
+  .btn { display: inline-flex; align-items: center; gap: 9px; padding: 12px 20px; border-radius: 11px; font-weight: 600; font-size: 15px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .btn:hover { text-decoration: none; border-color: var(--faint); }
+  .btn.tg { background: #229ed9; border-color: #229ed9; color: #fff; }
+  .btn.tg:hover { filter: brightness(1.06); }
+  .btn svg { width: 18px; height: 18px; }
+
+  .stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-top: 52px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; border-top: 3px solid var(--c, var(--accent)); }
+  .stat .v { font-size: 32px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; margin: 8px 0 4px; }
   .stat .s { font-size: 13px; color: var(--muted); }
 
-  section h2 { font-size: clamp(26px, 3.4vw, 34px); letter-spacing: -0.03em; line-height: 1.15; margin: 10px 0 12px; }
-  section > p.sub { color: var(--muted); max-width: 66ch; margin-bottom: 28px; font-size: 17px; }
+  section h2 { font-size: clamp(27px, 3.6vw, 36px); letter-spacing: -0.035em; line-height: 1.12; margin: 10px 0 12px; font-weight: 800; }
+  section > p.sub { color: var(--muted); max-width: 64ch; margin-bottom: 30px; font-size: 17px; }
 
+  /* Telegram how-to */
+  .howto { display: grid; gap: 28px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; }
+  @media (max-width: 860px) { .howto { grid-template-columns: 1fr; } }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; counter-reset: s; }
+  .steps li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px 16px 62px; position: relative; }
+  .steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 18px; top: 16px; width: 30px; height: 30px; border-radius: 9px;
+    display: grid; place-items: center; font-weight: 700; font-size: 14px; color: var(--tg); background: var(--tg-bg); }
+  .steps h3 { font-size: 16px; margin: 3px 0 4px; }
+  .steps p { color: var(--muted); font-size: 15px; }
+  .note { margin-top: 14px; font-size: 14px; color: var(--muted); }
+
+  .chat { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.06); }
+  .chat .head { display: flex; align-items: center; gap: 10px; padding: 2px 4px 10px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 15px; }
+  .chat .head .mark { width: 32px; height: 32px; border-radius: 50%; }
+  .chat .head small { display: block; color: var(--faint); font-weight: 400; font-size: 12px; }
+  .bubble { border-radius: 14px; padding: 10px 13px; font-size: 13.5px; line-height: 1.5; max-width: 92%; }
+  .bubble.me { align-self: flex-end; background: #229ed9; color: #fff; font-family: var(--mono); font-size: 12.5px; }
+  .bubble.bot { background: var(--sunken); }
+  .bubble.bot b { font-weight: 700; }
+  .bubble .row { display: flex; gap: 8px; } .bubble .ok { color: var(--good); } .bubble .wn { color: var(--warn); }
+  .bubble .src { color: var(--faint); font-size: 12px; margin-top: 4px; }
+
+  /* Agent loop */
   .loop { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); counter-reset: step; }
-  .step { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; position: relative; }
-  .step::before { counter-increment: step; content: counter(step); font: 600 12px var(--mono); color: var(--accent); background: var(--accent-bg); border-radius: 6px; padding: 2px 7px; }
+  .step { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+  .step::before { counter-increment: step; content: counter(step); display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+    font: 700 13px var(--sans); color: #fff; background: linear-gradient(135deg, var(--sol-a), var(--sol-b)); }
   .step h3 { font-size: 16px; margin: 12px 0 6px; }
   .step p { font-size: 14px; color: var(--muted); line-height: 1.5; }
 
+  /* Tables */
   .table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .table.cg { border-top: 3px solid var(--cg); }
   .scroll { overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 12px; font-weight: 600; color: var(--faint); letter-spacing: 0.03em; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+  th, td { text-align: left; padding: 15px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; font-weight: 700; color: var(--faint); letter-spacing: 0.04em; text-transform: uppercase; }
   tbody tr:last-child td { border-bottom: 0; }
-  td:first-child { font-weight: 600; white-space: nowrap; }
-  td .ep { display: block; margin-top: 4px; font-weight: 400; }
-  td .ep code { font-size: 11.5px; }
+  td.what { font-weight: 600; width: 34%; }
+  td .ep { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; font-weight: 400; }
+  td .ep code { font-size: 11.5px; background: var(--cg-bg); color: var(--cg); }
   td.ins { color: var(--muted); min-width: 260px; }
+  td.ins b { color: var(--text); font-weight: 600; }
 
-  .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
-  .card h3 { font-size: 17px; margin: 0 0 8px; }
+  /* Solana cards: an even 2 × 2 grid, links pinned to the bottom. */
+  .cards { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 720px) { .cards { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; display: flex; flex-direction: column; gap: 10px; }
+  .card .ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-size: 19px; background: var(--accent-bg); }
+  .card h3 { font-size: 17px; margin: 4px 0 0; }
   .card p { color: var(--muted); font-size: 15px; }
-  .card .more { display: inline-block; margin-top: 12px; font-size: 14px; font-weight: 500; }
+  .card .more { margin-top: auto; padding-top: 6px; font-size: 14px; font-weight: 600; }
 
-  .presets td:first-child { white-space: nowrap; }
-  .chip { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--sunken); color: var(--muted); }
+  .presets td:first-child { font-weight: 700; white-space: nowrap; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; }
+  .pill.d { background: var(--warn-bg); color: var(--warn); } .pill.b { background: var(--accent-bg); color: var(--accent); } .pill.s { background: var(--good-bg); color: var(--good); }
+
+  .final { text-align: center; background: linear-gradient(135deg, color-mix(in srgb, var(--sol-a) 14%, var(--panel)), color-mix(in srgb, var(--sol-b) 12%, var(--panel)));
+    border: 1px solid var(--line); border-radius: 20px; padding: 44px 24px; }
+  .final h2 { margin-top: 0; }
+  .final .cta { justify-content: center; }
 
   footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--faint); font-size: 13px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; }
-  @media (max-width: 640px) { main { padding-top: 44px; gap: 64px; } th, td { padding: 12px 14px; } }
+  @media (max-width: 640px) { main { padding-top: 40px; gap: 72px; } th, td { padding: 12px 14px; } .steps li { padding-left: 58px; } }
 </style>
 </head>
 <body>
@@ -94,6 +144,7 @@
   <div class="wrap">
     <a class="brand" href="./"><span class="mark">V</span>Vett</a>
     <nav aria-label="Links">
+      <a href="#use">Use it</a>
       <a href="report">Track record</a>
       <a href="#coingecko">CoinGecko</a>
       <a href="#solana">Solana</a>
@@ -104,70 +155,106 @@
 
 <main class="wrap">
   <div class="hero">
-    <div class="eyebrow">Research agent for long-tail Solana tokens</div>
-    <h1>Due diligence on every new token, graded in public.</h1>
-    <p class="lead">Thousands of tokens launch on Solana every day, and most are traps. Vett is an agent that reads CoinGecko's onchain data for each one, weighs the evidence, and makes a call it can't take back: every verdict is committed to Solana before the outcome is known, then measured.</p>
+    <div class="eyebrow sol">Research agent for long-tail Solana tokens</div>
+    <h1>Due diligence on every new token, <span class="grad">graded in public.</span></h1>
+    <p class="lead">Thousands of tokens launch on Solana every day, and most are traps. Vett reads CoinGecko's onchain data for each one, weighs the evidence, and makes a call it can't take back: every verdict is committed to Solana before the outcome is known, then measured.</p>
     <div class="cta">
-      <a class="btn primary" href="report">See the track record →</a>
-      <a class="btn" href="https://t.me/vettSol_bot" target="_blank" rel="noopener">Telegram bot</a>
-      <a class="btn" href="https://github.com/usereri/vett" target="_blank" rel="noopener">Source code</a>
+      <a class="btn tg" href="https://t.me/vettSol_bot" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9.8 15.6 9.6 19c.4 0 .6-.2.8-.4l2-1.9 4.1 3c.8.4 1.3.2 1.5-.7l2.7-12.7c.3-1.1-.4-1.6-1.1-1.3L3.7 10.8c-1.1.4-1.1 1.1-.2 1.3l4.1 1.3 9.5-6c.4-.3.9-.1.6.2z"/></svg>
+        Open @vettSol_bot
+      </a>
+      <a class="btn" href="report">See the track record →</a>
     </div>
     <div class="stats" id="stats" aria-label="Live numbers"></div>
   </div>
 
+  <section id="use">
+    <div class="eyebrow tg">Use it in Telegram</div>
+    <h2>Four steps, no setup</h2>
+    <p class="sub">No account, wallet or API key: the hosted bot does the research. Alerts arrive by themselves, and you can ask about any token.</p>
+    <div class="howto">
+      <div>
+        <ol class="steps">
+          <li><h3>Open the bot</h3><p>Open <a href="https://t.me/vettSol_bot" target="_blank" rel="noopener">@vettSol_bot</a> in Telegram and send <code>/start</code>. If you were given an invite link, open that instead: it fills in the access code.</p></li>
+          <li><h3>Pick a preset</h3><p><b>Degen</b>, <b>Balanced</b> or <b>Strict</b>: how old, liquid and well distributed a token must be. <code>/rules</code> › ⚙️ Customize fine-tunes it.</p></li>
+          <li><h3>Get Cleared calls</h3><p>Tokens that pass arrive as <b>Cleared</b> (or <b>Monitor</b>) alerts, each with its reasons and links to the data behind every number.</p></li>
+          <li><h3>Ask about any token</h3><p>Send <code>/vett &lt;address or ticker&gt;</code> for a full report. <code>/autopilot</code> starts a paper portfolio that follows your Cleared calls, risking nothing.</p></li>
+        </ol>
+        <p class="note">Shared server: 20 on-demand reports per chat per day. Alerts are unlimited.</p>
+      </div>
+      <div class="chat" aria-label="Example conversation">
+        <div class="head"><span class="mark">V</span><div>Vett<small>bot · example reply</small></div></div>
+        <div class="bubble me">/vett WBR</div>
+        <div class="bubble bot">
+          🟢 <b>CLEARED</b> · <b>WBR</b> · score 95/100<br>
+          Liquidity $180k · top-10 holders 9% · dev 0.0% · 3 days old
+          <div class="row"><span class="ok">✓</span><span>Mint and freeze authority revoked</span></div>
+          <div class="row"><span class="ok">✓</span><span>No liquidity removed · real buyers</span></div>
+          <div class="row"><span class="ok">✓</span><span>Large holders have unrelated wallets</span></div>
+          <div class="row"><span class="wn">!</span><span>Thin trading in the last hour</span></div>
+          <div class="src">Data: CoinGecko · verdict committed onchain</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section>
-    <div class="eyebrow">How the agent works</div>
+    <div class="eyebrow sol">How the agent works</div>
     <h2>A loop that checks its own work</h2>
     <p class="sub">No step depends on trust: each verdict cites the data it used, is fixed onchain, and is scored against what actually happened.</p>
     <div class="loop">
-      <div class="step"><h3>Discover</h3><p>New pools from CoinGecko's new-token stream and the pools megafilter, screened server-side by liquidity, age and holder concentration.</p></div>
-      <div class="step"><h3>Gather evidence</h3><p>Token security, pool trades, liquidity events, top holders and traders, holder wallet histories, and the mint account read onchain.</p></div>
-      <div class="step"><h3>Decide</h3><p>About 20 checks and an AI reading of the token's description become a score and a call: <b>Cleared</b>, <b>Monitor</b> or <b>Rejected</b>, with the reasons.</p></div>
-      <div class="step"><h3>Commit</h3><p>Verdicts are hashed into a Merkle tree; its root goes to the <code>vett_registry</code> program before anyone knows how the token does.</p></div>
-      <div class="step"><h3>Measure</h3><p>Price and liquidity at +1 h, +6 h and +24 h: liquidity pulled, crashed, dead or alive. Gaps are filled from price candles.</p></div>
-      <div class="step"><h3>Learn</h3><p>The Signals view measures which checks actually predict a rug or a price drop; the check weights are retuned from it.</p></div>
+      <div class="step"><h3>Discover</h3><p>New pools from CoinGecko's new-token stream and the pools megafilter, screened by liquidity, age and holder concentration.</p></div>
+      <div class="step"><h3>Gather evidence</h3><p>Token security, trades, liquidity events, top holders and traders, holder wallet histories, and the mint read onchain.</p></div>
+      <div class="step"><h3>Decide</h3><p>About 20 checks and an AI reading of the description become a score and a call: <b>Cleared</b>, <b>Monitor</b> or <b>Rejected</b>.</p></div>
+      <div class="step"><h3>Commit</h3><p>Verdicts are hashed into a Merkle tree whose root goes to a Solana program before anyone knows the outcome.</p></div>
+      <div class="step"><h3>Measure</h3><p>Price and liquidity at +1 h, +6 h and +24 h: liquidity pulled, crashed, dead or alive.</p></div>
+      <div class="step"><h3>Learn</h3><p>The Signals view measures which checks predict a rug or a price drop; the weights are retuned from it.</p></div>
     </div>
   </section>
 
   <section id="coingecko">
-    <div class="eyebrow">CoinGecko API</div>
+    <div class="eyebrow cg">CoinGecko API</div>
     <h2>Raw onchain data in, judgments out</h2>
-    <p class="sub">Every call is on the <code>solana</code> network of CoinGecko's onchain (GeckoTerminal) API. The value is in what Vett computes from combining them.</p>
-    <div class="table"><div class="scroll"><table>
+    <p class="sub">Every call is on the <code>solana</code> network of CoinGecko's onchain API. The value is in what Vett works out by combining them.</p>
+    <div class="table cg"><div class="scroll"><table>
       <thead><tr><th>Data</th><th>What Vett derives from it</th></tr></thead>
       <tbody>
-        <tr><td>New tokens and megafilter<span class="ep"><code>WebSocket OnchainNewToken</code> <code>/onchain/pools/megafilter</code></span></td>
+        <tr><td class="what">New tokens and megafilter<span class="ep"><code>WebSocket OnchainNewToken</code><code>/onchain/pools/megafilter</code></span></td>
           <td class="ins">The intake. Each preset's thresholds become megafilter parameters, so only pools that could pass come back. Strict asks for pools that have already survived for days.</td></tr>
-        <tr><td>Token info<span class="ep"><code>/tokens/{address}/info</code></span></td>
+        <tr><td class="what">Token info<span class="ep"><code>/tokens/{address}/info</code></span></td>
           <td class="ins">Mint and freeze authority, developer holding, socials and the description, which an AI model reads for scam wording and impersonation.</td></tr>
-        <tr><td>Pool trades<span class="ep"><code>/pools/{pool}/trades</code></span></td>
-          <td class="ins"><b>Real buyers:</b> the share of buys under $1 that bots spray to fake activity; the strongest rug predictor in Vett's data. Also wash trading (busiest wallets' share) and whether anyone but the developer can sell.</td></tr>
-        <tr><td>Liquidity events<span class="ep"><code>/pools/{pool}/liquidity_events</code></span></td>
+        <tr><td class="what">Pool trades<span class="ep"><code>/pools/{pool}/trades</code></span></td>
+          <td class="ins"><b>Real buyers:</b> the share of buys under $1 that bots spray to fake activity, the strongest rug predictor in Vett's data. Also wash trading, and whether anyone but the developer can sell.</td></tr>
+        <tr><td class="what">Liquidity events<span class="ep"><code>/pools/{pool}/liquidity_events</code></span></td>
           <td class="ins">Liquidity already removed, as a share of peak: the rug in progress.</td></tr>
-        <tr><td>Top traders<span class="ep"><code>/tokens/{address}/top_traders</code></span></td>
-          <td class="ins"><b>Early holders cashing out:</b> traders who sold more than they ever bought on a DEX, as a share of supply and of the pool's liquidity.</td></tr>
-        <tr><td>Top holders + wallet PnL<span class="ep"><code>/tokens/{address}/top_holders</code> <code>/wallets/{address}/pnl</code></span></td>
+        <tr><td class="what">Top traders<span class="ep"><code>/tokens/{address}/top_traders</code></span></td>
+          <td class="ins"><b>Early holders cashing out:</b> traders who sold more than they ever bought on a DEX, against supply and the pool's liquidity.</td></tr>
+        <tr><td class="what">Top holders + wallet PnL<span class="ep"><code>/tokens/{address}/top_holders</code><code>/wallets/{address}/pnl</code></span></td>
           <td class="ins"><b>Who really holds it:</b> fresh wallets that have traded almost nothing else (a team allocation in disguise), and look-alike wallet clusters (bundles, or one sniper running many wallets).</td></tr>
-        <tr><td>Pools, many at once<span class="ep"><code>/pools/multi/{addresses}</code></span></td>
-          <td class="ins">Outcomes for every verdict at +1 h, +6 h, +24 h in batched calls; the "now" view of recent pools.</td></tr>
-        <tr><td>Price candles<span class="ep"><code>/pools/{pool}/ohlcv/minute</code></span></td>
+        <tr><td class="what">Pools, many at once<span class="ep"><code>/pools/multi/{addresses}</code></span></td>
+          <td class="ins">Outcomes for every verdict at +1 h, +6 h and +24 h in batched calls, and the "now" view of recent pools.</td></tr>
+        <tr><td class="what">Price candles<span class="ep"><code>/pools/{pool}/ohlcv/minute</code></span></td>
           <td class="ins">Backfills outcomes the agent missed while offline, from 5-minute candles at the exact horizon.</td></tr>
-        <tr><td>Latest trade and simple price<span class="ep"><code>/simple/networks/solana/token_price</code></span></td>
-          <td class="ins">The reference for the price guard: a Jupiter quote too far from the market isn't executed.</td></tr>
+        <tr><td class="what">Latest trade and simple price<span class="ep"><code>/simple/networks/solana/token_price</code></span></td>
+          <td class="ins">The reference for the price guard: a quote too far from the market isn't acted on.</td></tr>
       </tbody>
     </table></div></div>
   </section>
 
   <section id="solana">
-    <div class="eyebrow">Solana</div>
+    <div class="eyebrow sol">Solana</div>
     <h2>Onchain checks, an onchain record</h2>
     <p class="sub">Vett reads the chain to verify what an API can't, and writes to it so its record can't be edited later.</p>
     <div class="cards">
-      <div class="card"><h3>Mint inspection</h3><p>RPC reads of the mint account: mint and freeze authority, risky Token-2022 extensions, the largest holders and their owners, the developer's real balance.</p></div>
-      <div class="card"><h3>Verdict registry</h3><p>An Anchor program on devnet stores a Merkle root per batch of verdicts. Any single verdict can be proven against it with <code>vett verify</code>.</p>
+      <div class="card"><div class="ic">🔍</div><h3>Mint inspection</h3>
+        <p>RPC reads of the mint account: mint and freeze authority, risky Token-2022 extensions, the largest holders and their owners, and the developer's real balance.</p></div>
+      <div class="card"><div class="ic">🔗</div><h3>Verdict registry</h3>
+        <p>An Anchor program on devnet stores a Merkle root for each batch of verdicts. Any single verdict can be proven against it.</p>
         <a class="more" href="https://explorer.solana.com/address/8RCE1bZpvNC9jUa4aZra6c9SbjSuQxRac63SYvKYnpvz?cluster=devnet" target="_blank" rel="noopener">View the program →</a></div>
-      <div class="card"><h3>Paper portfolio</h3><p>Optional: a per-user paper portfolio that follows Cleared calls on real Jupiter quotes, behind a price guard, with stop-loss and profit-taking exits. It measures what acting on Vett's research would have returned, without risking money.</p></div>
-      <div class="card"><h3>Blinks</h3><p>Every verdict as a Solana Action: a shareable card whose buy buttons stay disabled, with the reason, unless Vett has cleared the token.</p></div>
+      <div class="card"><div class="ic">📝</div><h3>Paper portfolio</h3>
+        <p>Follows Cleared calls on real Jupiter quotes, behind a price guard, with stop-loss and profit-taking exits. It measures what acting on the research would have returned, without risking money.</p></div>
+      <div class="card"><div class="ic">⚡</div><h3>Blinks</h3>
+        <p>Every verdict as a Solana Action: a shareable card whose buy buttons stay disabled, with the reason, unless Vett has cleared the token.</p></div>
     </div>
   </section>
 
@@ -178,11 +265,20 @@
     <div class="table presets"><div class="scroll"><table>
       <thead><tr><th>Preset</th><th>Token age</th><th>Liquidity</th><th>Top-10 holders</th><th>Developer</th><th>Cleared at score</th></tr></thead>
       <tbody>
-        <tr><td>Degen</td><td>1 h – 3 days</td><td>≥ $25k</td><td>≤ 30%</td><td>≤ 3%</td><td>80</td></tr>
-        <tr><td>Balanced</td><td>6 h – 7 days</td><td>≥ $50k</td><td>≤ 25%</td><td>≤ 2%</td><td>85</td></tr>
-        <tr><td>Strict</td><td>3 – 30 days</td><td>≥ $150k</td><td>≤ 20%</td><td>≤ 1%</td><td>90</td></tr>
+        <tr><td><span class="pill d">Degen</span></td><td>1 h – 3 days</td><td>≥ $25k</td><td>≤ 30%</td><td>≤ 3%</td><td>80</td></tr>
+        <tr><td><span class="pill b">Balanced</span></td><td>6 h – 7 days</td><td>≥ $50k</td><td>≤ 25%</td><td>≤ 2%</td><td>85</td></tr>
+        <tr><td><span class="pill s">Strict</span></td><td>3 – 30 days</td><td>≥ $150k</td><td>≤ 20%</td><td>≤ 1%</td><td>90</td></tr>
       </tbody>
     </table></div></div>
+  </section>
+
+  <section class="final">
+    <h2>Try it now</h2>
+    <p class="sub" style="margin: 0 auto 6px">Send <code>/start</code> to the bot, pick a preset, and ask about any token with <code>/vett</code>.</p>
+    <div class="cta">
+      <a class="btn tg" href="https://t.me/vettSol_bot" target="_blank" rel="noopener">Open @vettSol_bot</a>
+      <a class="btn" href="report">See the track record →</a>
+    </div>
   </section>
 </main>
 
@@ -201,14 +297,14 @@ async function stats() {
     const api = (document.querySelector('meta[name="vett-api"]')?.content || "").replace(/\/$/, "");
     const d = await (await fetch(`${api}/api/report`, { cache: "no-store" })).json();
     if (d.error) throw new Error(d.error);
-    const a = d.avoided, s = d.signals, m = d.wallet_memory;
+    const m = d.wallet_memory;
     const items = [
-      ["Tokens vetted", d.tokens.toLocaleString(), `since ${new Date(d.since * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}`],
-      ["Verdicts onchain", d.registry.verdicts.toLocaleString(), `in ${d.registry.batches} batches on ${esc(d.registry.cluster || "devnet")}`],
-      ["Rugs avoided", a.count.toLocaleString(), `liquid tokens skipped that later went bad`],
-      ["Holder wallets profiled", (m?.recorded ?? 0).toLocaleString(), `across ${(m?.tokens ?? 0).toLocaleString()} tokens`],
+      ["Tokens vetted", d.tokens.toLocaleString(), `since ${new Date(d.since * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}`, "var(--tg)"],
+      ["Verdicts onchain", d.registry.verdicts.toLocaleString(), `in ${d.registry.batches} batches on ${esc(d.registry.cluster || "devnet")}`, "var(--sol-a)"],
+      ["Rugs avoided", d.avoided.count.toLocaleString(), "liquid tokens rejected that later went bad", "var(--sol-b)"],
+      ["Holder wallets profiled", (m?.recorded ?? 0).toLocaleString(), `across ${(m?.tokens ?? 0).toLocaleString()} tokens`, "var(--cg)"],
     ];
-    el.innerHTML = items.map(([l, v, sub]) => `<div class="stat"><div class="eyebrow">${esc(l)}</div><div class="v num">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join("");
+    el.innerHTML = items.map(([l, v, sub, c]) => `<div class="stat" style="--c:${c}"><div class="eyebrow">${esc(l)}</div><div class="v num">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join("");
   } catch (e) {
     el.innerHTML = "";
   }
