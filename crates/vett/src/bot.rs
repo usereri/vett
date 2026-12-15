@@ -30,8 +30,8 @@ mod commands {
     #[derive(BotCommands, Clone)]
     #[command(rename_rule = "lowercase", description = "Vett: new-pool scout and token due diligence on Solana.")]
     pub enum Command {
-        #[command(description = "subscribe to alerts and pick a preset")]
-        Start,
+        #[command(description = "subscribe to alerts and pick a preset (/start <code> on invite-only servers)")]
+        Start(String),
         #[command(description = "show or change your rules")]
         Rules,
         #[command(description = "vet a token: /vett <mint or ticker>")]
@@ -59,7 +59,57 @@ pub struct BotCtx {
     pub store: Store,
     pub registry: Option<Registry>,
     pub autopilot: Option<Arc<Autopilot>>,
+    pub access: Access,
 }
+
+/// Who may use a hosted instance, and how much: the server's CoinGecko key pays for every report.
+pub struct Access {
+    /// `VETT_ACCESS_CODE`: when set, a chat must send `/start <code>` once (or open
+    /// `t.me/<bot>?start=<code>`) before anything else works.
+    pub code: Option<String>,
+    /// `VETT_DAILY_VETTS` (default 20, 0 = unlimited): on-demand reports per chat per 24 h.
+    pub daily_vetts: i64,
+    /// `VETT_ADMIN_CHATS`: comma-separated chat ids exempt from both.
+    pub admins: Vec<i64>,
+}
+
+impl Access {
+    pub fn from_env() -> Self {
+        let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        Self {
+            code: var("VETT_ACCESS_CODE"),
+            daily_vetts: var("VETT_DAILY_VETTS").and_then(|v| v.parse().ok()).unwrap_or(20),
+            admins: var("VETT_ADMIN_CHATS").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default(),
+        }
+    }
+}
+
+impl BotCtx {
+    /// Whether this chat may use the bot (always, unless an access code is set).
+    async fn allowed(&self, chat: ChatId) -> bool {
+        self.access.code.is_none() || self.access.admins.contains(&chat.0) || self.store.has_access(chat.0).await.unwrap_or(false)
+    }
+
+    /// Counts an on-demand report against the chat's daily limit; `Some(message)` refuses it.
+    async fn take_report(&self, chat: ChatId) -> Option<String> {
+        if self.access.daily_vetts <= 0 || self.access.admins.contains(&chat.0) {
+            return None;
+        }
+        match self.store.take_vett_request(chat.0, self.access.daily_vetts).await {
+            Ok((true, _)) => None,
+            Ok((false, used)) => Some(format!(
+                "You've used {used} of {} reports in the last 24 h on this shared server. Alerts keep coming; reports free up as the day rolls on.",
+                self.access.daily_vetts
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "report limit");
+                None
+            }
+        }
+    }
+}
+
+const INVITE_ONLY: &str = "This Vett server is invite-only for now. Send <code>/start &lt;code&gt;</code> with the access code you were given.";
 
 /// Sends scout alerts to subscribed chats.
 #[derive(Clone)]
@@ -261,8 +311,20 @@ async fn send(bot: &Bot, chat: ChatId, html: String, kb: Option<InlineKeyboardMa
 
 async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> ResponseResult<()> {
     let chat = msg.chat.id;
+    if !ctx.allowed(chat).await {
+        match &cmd {
+            Command::Start(code) if ctx.access.code.as_deref() == Some(code.trim()) => {
+                ctx.store.grant_access(chat.0).await.map_err(internal)?;
+            }
+            Command::Start(code) if !code.trim().is_empty() => {
+                return reply(&bot, chat, "That access code isn't right. Check it and send <code>/start &lt;code&gt;</code> again.".into(), None).await;
+            }
+            Command::Help => {}
+            _ => return reply(&bot, chat, INVITE_ONLY.into(), None).await,
+        }
+    }
     match cmd {
-        Command::Start => {
+        Command::Start(_) => {
             let prefs = ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
             let text = format!(
                 "<b>Vett</b> screens every new Solana pool against your rules, drops obvious risks with a reason, \
@@ -333,6 +395,9 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
 async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseResult<()> {
     bot.answer_callback_query(q.id.clone()).await?;
     let (Some(data), Some(chat)) = (q.data.as_deref(), q.message.as_ref().map(|m| m.chat().id)) else { return Ok(()) };
+    if !ctx.allowed(chat).await {
+        return reply(&bot, chat, INVITE_ONLY.into(), None).await;
+    }
     if let Some(p) = data.strip_prefix("preset:") {
         if let Ok(preset) = Preset::from_str(p) {
             ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
@@ -388,6 +453,9 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
         }
         return Ok(());
     } else if let Some(mint) = data.strip_prefix("vett:") {
+        if let Some(no) = ctx.take_report(chat).await {
+            return reply(&bot, chat, no, None).await;
+        }
         return vett_mint(&bot, chat, mint, &ctx).await;
     } else {
         return Ok(());
@@ -450,6 +518,9 @@ fn custom_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
 async fn vett_command(bot: &Bot, chat: ChatId, arg: &str, ctx: &BotCtx) -> ResponseResult<()> {
     if arg.is_empty() {
         return reply(bot, chat, "Usage: <code>/vett &lt;mint address or ticker&gt;</code>".into(), None).await;
+    }
+    if let Some(no) = ctx.take_report(chat).await {
+        return reply(bot, chat, no, None).await;
     }
     if solana_sdk::pubkey::Pubkey::from_str(arg).is_ok() {
         return vett_mint(bot, chat, arg, ctx).await;
@@ -835,6 +906,13 @@ fn internal(e: anyhow::Error) -> teloxide::RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_parses_with_and_without_a_code() {
+        use teloxide::utils::command::BotCommands;
+        assert!(matches!(Command::parse("/start", "vettSol_bot"), Ok(Command::Start(c)) if c.is_empty()));
+        assert!(matches!(Command::parse("/start judges", "vettSol_bot"), Ok(Command::Start(c)) if c == "judges"));
+    }
 
     #[test]
     fn formats() {

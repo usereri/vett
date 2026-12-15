@@ -200,6 +200,7 @@ async fn main() -> Result<()> {
                         store: store.clone(),
                         registry: load_registry(),
                         autopilot: autopilot.clone(),
+                        access: bot::Access::from_env(),
                     });
                     tokio::spawn(bot::run(tg.clone(), ctx));
                     println!(

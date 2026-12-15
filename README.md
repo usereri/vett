@@ -1,12 +1,27 @@
 # Vett
 
-**Scouts every new Solana pool, vets the token in seconds, and keeps an honest, onchain track record. Powered by CoinGecko.**
+**A research agent for Solana's long tail.** Vett vets new tokens with CoinGecko's onchain data, cites the source of every number, and commits each verdict to Solana before the outcome is known, so its track record can't be edited after the fact.
 
-- **Website:** https://usereri.github.io/vett/ (how it works) · **Track record:** https://usereri.github.io/vett/report/
-- **Telegram bot:** [@vettSol_bot](https://t.me/vettSol_bot)
-- **Scout API and Blinks:** https://vett-scout.fly.dev
+**Website:** https://usereri.github.io/vett/ · **Track record:** https://usereri.github.io/vett/report/ · **Telegram:** [@vettSol_bot](https://t.me/vettSol_bot)
 
-Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls every piece of evidence about each token, and returns a verdict (**Cleared**, **Monitor** or **Rejected**) with a reason. It's a research call, not a trade instruction. Every number links back to its source. Each verdict is hashed and committed to a Solana program *before* its outcome is known, then tracked at +1 h, +6 h and +24 h, so the track record can't be edited after the fact.
+## Use it (no setup)
+
+1. Open **[@vettSol_bot](https://t.me/vettSol_bot)** in Telegram and send `/start`. If it asks for an access code, use the link from the submission: it opens the bot with the code filled in.
+2. Pick a preset: **Degen**, **Balanced** or **Strict**. Cleared and Monitor alerts now arrive on their own, each with its reasons and links to the data behind it.
+3. Send `/vett <token address or ticker>` for an on-demand report on any Solana token.
+4. Optional: `/autopilot` starts a **paper portfolio** that follows your Cleared calls on real quotes, risking nothing.
+
+No account, wallet or API key needed: the hosted instance runs on the project's own CoinGecko key. To keep that shared key within budget, each chat gets 20 on-demand reports a day (alerts are unlimited).
+
+| Command | What it does |
+|---|---|
+| `/start` | Subscribe and pick a preset |
+| `/vett <mint or ticker>` | Full report: every check, the score, the verdict and each number's source |
+| `/rules` | Your rules. ⚙️ Customize overrides the preset's minimum token age, liquidity and clearance score (handy for trying Vett without waiting days) |
+| `/status` | Scout stats, your report card, paper P&L and the onchain record |
+| `/autopilot` | Paper portfolio (private chat). ⚙️ Settings holds the balance reset, trade size, limits and exit profile |
+| `/sell <ticker, mint or all>` | Close a paper position |
+| `/stop` · `/forget` | Pause alerts · delete everything stored about this chat |
 
 ## What it does
 
@@ -52,7 +67,28 @@ Responses are cached with per-endpoint TTLs and calls are rate-limited. Every fa
 - **Jupiter:** quotes and swaps for Autopilot buys and exits, signed by per-user agent wallets (keys sealed with AES-256-GCM).
 - **Solana Actions (Blinks):** `GET/POST /api/actions/vett?mint=…` plus `/actions.json`.
 
-## Quickstart
+## Paper portfolio (`/autopilot`)
+
+`/autopilot` in a private chat starts a **paper portfolio** that follows your Cleared calls, so you can see what acting on Vett's research would have returned without risking money:
+
+- **Real quotes, virtual balance.** Every entry and exit is priced with a live Jupiter quote against a virtual 1 SOL balance. Nothing is signed or sent. ⚙️ Settings › Mode resets the balance.
+- **Your limits.** Trade size and maximum open positions are checked before every entry.
+- **Price guard.** Jupiter's quote must be close to the pool's latest trade price, with price impact under a limit (Degen 12% and 8%, Balanced 8% and 5%, Strict 5% and 3%). A blocked entry is re-quoted once after 15 s, and recorded either way.
+- **Exits, checked every 20 s.** Profiles *tight*, *normal* and *loose* combine a stop-loss, profit trims, a breakeven stop after the first trim, a trailing stop and a maximum hold. A profit is only taken if a quote confirms it's real. Liquidity down 50% from entry, or a failed follow-up, closes the position.
+
+<details>
+<summary>Live mode (advanced)</summary>
+
+Settings › Mode › Live trades the same way from a per-user agent wallet on mainnet. Keys are sealed with AES-256-GCM under `VETT_MASTER_KEY` and bound to the chat; a rolling 24 h spend cap applies, and `/sell` and `/withdraw <address> [amount]` get funds out at any time. Most new tokens go to zero: use only what you can afford to lose.
+</details>
+
+## Blinks
+
+`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett has cleared the token. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
+
+## Run your own instance
+
+Everything above runs from this repository. You need your own keys; the main features need a CoinGecko **Analyst** plan.
 
 Requirements: **Rust 1.89+** (`rustup update stable`). That's all for the scout and bot; the Anchor program has its own README.
 
@@ -93,30 +129,15 @@ vett autopilot keygen         # new VETT_MASTER_KEY
 cargo test                    # unit tests
 ```
 
-## Telegram commands
+**Sharing a hosted instance** (your CoinGecko key stays on the server; these limit who can spend it):
 
-`/start` subscribe and pick a preset · `/rules` show or change rules (⚙️ Customize overrides the preset's minimum token age, liquidity and clearance score, handy for trying Vett without waiting days) · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` paper portfolio (private chat; ⚙️ Settings holds the paper reset, trade size, limits and exit profile) · `/sell <ticker | mint | all>` · `/stop` pause · `/forget` delete this chat's data.
+| Variable | Effect |
+|---|---|
+| `VETT_ACCESS_CODE` | Invite-only: a chat must send `/start <code>` once, or open `https://t.me/<bot>?start=<code>`. Unset = open to anyone. |
+| `VETT_DAILY_VETTS` | On-demand reports per chat per 24 h (default 20, `0` = unlimited). |
+| `VETT_ADMIN_CHATS` | Comma-separated chat ids exempt from both. |
 
-## Paper portfolio (`/autopilot`)
-
-`/autopilot` in a private chat starts a **paper portfolio** that follows your Cleared calls, so you can see what acting on Vett's research would have returned without risking money:
-
-- **Real quotes, virtual balance.** Every entry and exit is priced with a live Jupiter quote against a virtual 1 SOL balance. Nothing is signed or sent. ⚙️ Settings › Mode resets the balance.
-- **Your limits.** Trade size and maximum open positions are checked before every entry.
-- **Price guard.** Jupiter's quote must be close to the pool's latest trade price, with price impact under a limit (Degen 12% and 8%, Balanced 8% and 5%, Strict 5% and 3%). A blocked entry is re-quoted once after 15 s, and recorded either way.
-- **Exits, checked every 20 s.** Profiles *tight*, *normal* and *loose* combine a stop-loss, profit trims, a breakeven stop after the first trim, a trailing stop and a maximum hold. A profit is only taken if a quote confirms it's real. Liquidity down 50% from entry, or a failed follow-up, closes the position.
-
-<details>
-<summary>Live mode (advanced)</summary>
-
-Settings › Mode › Live trades the same way from a per-user agent wallet on mainnet. Keys are sealed with AES-256-GCM under `VETT_MASTER_KEY` and bound to the chat; a rolling 24 h spend cap applies, and `/sell` and `/withdraw <address> [amount]` get funds out at any time. Most new tokens go to zero: use only what you can afford to lose.
-</details>
-
-## Blinks
-
-`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett has cleared the token. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
-
-## Deploy
+### Deploy
 
 **Scout on Fly.io** (`fly.toml`, `Dockerfile`): one always-on machine, SQLite on a volume.
 
@@ -124,7 +145,8 @@ Settings › Mode › Live trades the same way from a per-user agent wallet on m
 fly launch --no-deploy --copy-config        # keep fly.toml; change `app` if the name is taken
 fly volumes create vett_data --size 1
 fly secrets set COINGECKO_API_KEY=… TELEGRAM_BOT_TOKEN=… OPENROUTER_API_KEY=… \
-  SOLANA_RPC_URLS=… VETT_MASTER_KEY=… VETT_AGENT_KEYPAIR_JSON="$(cat ~/.config/solana/id.json)"
+  SOLANA_RPC_URLS=… VETT_MASTER_KEY=… VETT_AGENT_KEYPAIR_JSON="$(cat ~/.config/solana/id.json)" \
+  VETT_ADMIN_CHATS=<your chat id>            # optional: VETT_ACCESS_CODE=… VETT_DAILY_VETTS=…
 fly deploy
 ```
 

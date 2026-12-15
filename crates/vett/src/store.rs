@@ -343,6 +343,30 @@ impl Store {
         Ok(r.as_ref().map(Self::chat_from_row))
     }
 
+    pub async fn has_access(&self, chat_id: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM chat_access WHERE chat_id = ?").bind(chat_id).fetch_one(&self.pool).await? > 0)
+    }
+
+    pub async fn grant_access(&self, chat_id: i64) -> Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO chat_access (chat_id, granted_at) VALUES (?, ?)").bind(chat_id).bind(now()).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Records an on-demand report if the chat has made fewer than `limit` in the last 24 h.
+    /// Returns `(allowed, used)`; a refused request isn't recorded.
+    pub async fn take_vett_request(&self, chat_id: i64, limit: i64) -> Result<(bool, i64)> {
+        let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vett_requests WHERE chat_id = ? AND at > ?")
+            .bind(chat_id)
+            .bind(now() - 86_400)
+            .fetch_one(&self.pool)
+            .await?;
+        if used >= limit {
+            return Ok((false, used));
+        }
+        sqlx::query("INSERT INTO vett_requests (chat_id, at) VALUES (?, ?)").bind(chat_id).bind(now()).execute(&self.pool).await?;
+        Ok((true, used + 1))
+    }
+
     /// Sets one preset override (`age_min`, `liq_min` or `buy_score`); `None` restores the preset's value.
     pub async fn set_chat_override(&self, chat_id: i64, field: &str, value: Option<f64>) -> Result<()> {
         let q = match field {
@@ -567,6 +591,8 @@ impl Store {
     /// Deletes everything stored about a chat. Returns whether a record existed.
     pub async fn forget_chat(&self, chat_id: i64) -> Result<bool> {
         sqlx::query("DELETE FROM alerts WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM chat_access WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM vett_requests WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
         let r = sqlx::query("DELETE FROM chats WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
         Ok(r.rows_affected() > 0)
     }
@@ -629,6 +655,20 @@ mod tests {
         assert_eq!(s.due_tokens(10).await.unwrap()[0].attempts, 1);
         s.mark_error("M", "boom", -10, 2).await.unwrap();
         assert!(s.due_tokens(10).await.unwrap().is_empty(), "gives up after max attempts");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn access_and_report_limit() {
+        let dir = std::env::temp_dir().join(format!("vett-access-{}", std::process::id()));
+        let s = Store::open(dir.join("a.db").to_str().unwrap()).await.unwrap();
+        assert!(!s.has_access(7).await.unwrap());
+        s.grant_access(7).await.unwrap();
+        assert!(s.has_access(7).await.unwrap());
+        assert_eq!(s.take_vett_request(7, 2).await.unwrap(), (true, 1));
+        assert_eq!(s.take_vett_request(7, 2).await.unwrap(), (true, 2));
+        assert_eq!(s.take_vett_request(7, 2).await.unwrap(), (false, 2), "refused requests aren't counted");
+        assert_eq!(s.take_vett_request(8, 2).await.unwrap(), (true, 1), "limits are per chat");
         let _ = std::fs::remove_dir_all(dir);
     }
 
