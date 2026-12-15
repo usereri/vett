@@ -114,7 +114,8 @@ impl Rules {
                 min_age_minutes: 60,
                 max_pool_age_hours: 72.0,
                 min_buy_score: 85,
-                gt_score_hard: true,
+                // Off: low-rated new tokens haven't done worse in Vett's outcome data.
+                gt_score_hard: false,
                 block_pumpfun: false,
             },
         }

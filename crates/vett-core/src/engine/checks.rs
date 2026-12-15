@@ -171,7 +171,7 @@ fn liquidity(c: &mut Ctx, rules: &Rules) {
             "liquidity",
             "Pool liquidity",
             Status::Warn,
-            -6,
+            -3,
             false,
             format!("{}: thin, a small sell moves the price.", fmt_usd(r)),
             k,
@@ -339,6 +339,15 @@ fn wash(c: &mut Ctx, rules: &Rules) {
     }
 }
 
+/// Measured break: liquid tokens with 30%+ dust buys went bad about 62% of the time within 24 h,
+/// against 38% below that (Signals tab, Dec 2026). Presets whose limit is at or under that
+/// line (Strict) warn at half their limit instead.
+const DUST_WARN_SHARE: f64 = 0.30;
+
+fn dust_warn_at(rules: &Rules) -> f64 {
+    if rules.max_dust_buy_share > DUST_WARN_SHARE { DUST_WARN_SHARE } else { rules.max_dust_buy_share / 2.0 }
+}
+
 /// Bots spray sub-$1 buys from many fresh wallets so the token looks busy and widely held.
 fn dust(c: &mut Ctx, rules: &Rules) {
     const L: &str = "Real buyers";
@@ -353,9 +362,9 @@ fn dust(c: &mut Ctx, rules: &Rules) {
                 share * 100.0
             );
             if share > rules.max_dust_buy_share {
-                c.push("dust", L, Status::Fail, -25, true, format!("{detail} Your limit is {:.0}%.", rules.max_dust_buy_share * 100.0), k);
-            } else if share > rules.max_dust_buy_share / 2.0 {
-                c.push("dust", L, Status::Warn, -10, false, detail, k);
+                c.push("dust", L, Status::Fail, -30, true, format!("{detail} Your limit is {:.0}%.", rules.max_dust_buy_share * 100.0), k);
+            } else if share > dust_warn_at(rules) {
+                c.push("dust", L, Status::Warn, -20, false, detail, k);
             } else {
                 c.push("dust", L, Status::Pass, 0, false, format!("{:.0}% of {} recent buys were under $1.", share * 100.0, s.buys), k);
             }
@@ -502,18 +511,27 @@ fn gt_score(c: &mut Ctx, rules: &Rules) {
     let k = &["token.gt_score"];
     match c.ev.info.as_ref().and_then(|i| i.gt_score) {
         None => c.push("gt_score", L, Status::Unknown, 0, false, format!("Not rated yet (common for new tokens). It's {WHAT}."), k),
-        Some(s) if s < rules.min_gt_score => {
-            let status = if rules.gt_score_hard { Status::Fail } else { Status::Warn };
-            c.push(
-                "gt_score",
-                L,
-                status,
-                -5,
-                rules.gt_score_hard,
-                format!("{s:.0}/100, below your {:.0}. It's {WHAT}.", rules.min_gt_score),
-                k,
-            )
-        }
+        // Measured: liquid tokens rated below the threshold went bad less often than those above
+        // (47% vs 71%) and rose more in the first hour, so a low rating costs no points unless
+        // the rules make it a hard filter.
+        Some(s) if s < rules.min_gt_score && rules.gt_score_hard => c.push(
+            "gt_score",
+            L,
+            Status::Fail,
+            -5,
+            true,
+            format!("{s:.0}/100, below your {:.0}. It's {WHAT}.", rules.min_gt_score),
+            k,
+        ),
+        Some(s) if s < rules.min_gt_score => c.push(
+            "gt_score",
+            L,
+            Status::Info,
+            0,
+            false,
+            format!("{s:.0}/100, below {:.0}. Not scored: low-rated new tokens haven't done worse in Vett's data. It's {WHAT}.", rules.min_gt_score),
+            k,
+        ),
         Some(s) => c.push("gt_score", L, Status::Pass, 0, false, format!("{s:.0}/100."), k),
     }
 }
@@ -594,9 +612,11 @@ fn judgments(c: &mut Ctx) {
         ),
     ];
     for (id, label, v, key, pts, yes_detail) in rows {
+        // Impersonation is one of the few checks with a measured edge (1.16× rug rate).
+        let unsettled = if id == "impersonation" { -10 } else { -5 };
         match v {
             Verdict3::Yes => c.push(id, label, Status::Fail, pts, false, yes_detail, &[key]),
-            Verdict3::Unsettled => c.push(id, label, Status::Warn, -5, false, "Unclear from the text.", &[key]),
+            Verdict3::Unsettled => c.push(id, label, Status::Warn, unsettled, false, "Unclear from the text.", &[key]),
             Verdict3::No => c.push(id, label, Status::Pass, 0, false, "No.", &[key]),
             Verdict3::Unknown => c.push(id, label, Status::Unknown, 0, false, "Not judged.", &[key]),
         }
@@ -611,11 +631,12 @@ fn judgments(c: &mut Ctx) {
             "Links point to the project's own pages.",
             &["jev.own_project_links"],
         ),
+        // Measured: no difference in outcomes with or without own links, so informational only.
         Verdict3::No => c.push(
             "own_links",
             "Project's own links",
-            Status::Warn,
-            -3,
+            Status::Info,
+            0,
             false,
             "No links of its own (or only someone else's post).",
             &["jev.own_project_links"],
@@ -672,6 +693,13 @@ mod tests {
         assert!(!run_checks(&e, &r).iter().any(|c| c.id == "pumpfun"));
         r.block_pumpfun = true;
         assert!(run_checks(&e, &r).iter().any(|c| c.id == "pumpfun" && c.hard));
+    }
+
+    #[test]
+    fn dust_warns_at_the_measured_break() {
+        assert_eq!(dust_warn_at(&Rules::preset(Preset::Degen)), 0.30);
+        assert_eq!(dust_warn_at(&Rules::preset(Preset::Balanced)), 0.30);
+        assert_eq!(dust_warn_at(&Rules::preset(Preset::Strict)), 0.125);
     }
 
     #[test]

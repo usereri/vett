@@ -236,7 +236,7 @@
       <header>
         <div>
           <h2>Every check, measured</h2>
-          <p>Went bad within 24 h when the check flagged the token, against when it passed. Lift above 1× means the warning predicts trouble.</p>
+          <p>How often flagged tokens went bad within 24 h compared with passed ones (lift above 1× predicts rugs), and the median price move by 24 h. A check that doesn't predict rugs can still predict a slow bleed.</p>
         </div>
       </header>
       <div class="table"><div class="scroll"><table id="sig-table"></table></div></div>
@@ -459,33 +459,36 @@ function renderSignals() {
     const fr = c.flagged ? c.flagged_bad / c.flagged : null, pr = c.passed ? c.passed_bad / c.passed : null;
     const lift = fr != null && pr ? fr / pr : null;
     const enough = c.flagged >= MIN_N && c.passed >= MIN_N;
-    const verdict = !enough ? "early" : lift >= 1.15 ? "predicts" : lift <= 0.85 ? "inverse" : "no edge";
+    const gap = c.flagged_move != null && c.passed_move != null ? c.flagged_move - c.passed_move : null;
+    const verdict = !enough ? "early" : lift >= 1.15 ? "predicts" : gap != null && gap <= -0.2 ? "drops" : lift <= 0.85 ? "inverse" : "no edge";
     return { ...c, fr, pr, lift, enough, verdict };
   }).filter(r => r.flagged + r.passed >= 3);
-  const order = { predicts: 0, "no edge": 1, inverse: 2, early: 3 };
+  const order = { predicts: 0, drops: 1, "no edge": 2, inverse: 3, early: 4 };
   rows.sort((a, b) => order[a.verdict] - order[b.verdict] || (b.lift ?? 0) - (a.lift ?? 0));
-  const best = rows.filter(r => r.verdict === "predicts");
+  const best = rows.filter(r => r.verdict === "predicts" || r.verdict === "drops");
   document.getElementById("sig-kpis").innerHTML = [
     ["Baseline", share(sg.bad, sg.tokens), `of ${sg.tokens} liquid tokens went bad`],
-    ["Predictive checks", `${best.length} of ${rows.filter(r => r.enough).length}`, best.length ? `best: ${best[0].label} ${best[0].lift.toFixed(2)}×` : "with enough data"],
+    ["Predictive checks", `${best.length} of ${rows.filter(r => r.enough).length}`, "predict rugs or price drops"],
     ["Wallets recorded", mem.recorded.toLocaleString(), `holders and top traders of ${mem.tokens.toLocaleString()} tokens`],
     ["Known rug wallets", mem.rug_wallets.toLocaleString(), "profited before 2+ liquidity pulls"],
   ].map(([l, v, sub]) => `<div class="card kpi"><div class="eyebrow">${esc(l)}</div><div class="value num">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
-  const chip = { predicts: "badc", inverse: "acc", "no edge": "", early: "watch" };
-  const text = { predicts: "predicts rugs", inverse: "flags survivors", "no edge": "no edge", early: "collecting" };
+  const chip = { predicts: "badc", drops: "badc", inverse: "acc", "no edge": "", early: "watch" };
+  const text = { predicts: "predicts rugs", drops: "predicts drops", inverse: "flags survivors", "no edge": "no edge", early: "collecting" };
   const liftBar = l => {
     if (l == null) return "";
     const w = Math.min(50, Math.abs(Math.log2(l)) * 50);
     return `<div class="split" style="width:120px;background:var(--sunken);position:relative"><i style="position:absolute;top:0;bottom:0;${l >= 1 ? `left:50%;width:${w}%;background:var(--bad)` : `right:50%;width:${w}%;background:var(--good)`}"></i><i style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--faint)"></i></div>`;
   };
   document.getElementById("sig-table").innerHTML =
-    `<thead><tr><th>Check</th><th class="r">Flagged</th><th class="r">Bad if flagged</th><th class="r">Bad if passed</th><th>Lift</th><th>Reading</th></tr></thead><tbody>` +
+    `<thead><tr><th>Check</th><th class="r">Flagged</th><th class="r">Bad if flagged</th><th class="r">Bad if passed</th><th>Lift</th><th class="r">Price, flagged</th><th class="r">Price, passed</th><th>Reading</th></tr></thead><tbody>` +
     rows.map(r => `<tr>
       <td><span class="tok">${esc(r.label)}</span>${NEW_SIGNALS.has(r.id) ? ` <span class="chip acc">new</span>` : ""}</td>
       <td class="r num">${r.flagged}<span class="sub2">of ${r.flagged + r.passed}</span></td>
       <td class="r num">${r.fr == null ? "–" : pct2(r.fr)}</td>
       <td class="r num">${r.pr == null ? "–" : pct2(r.pr)}</td>
       <td><div style="display:flex;align-items:center;gap:10px"><span class="num" style="min-width:42px;font-weight:600">${r.lift == null ? "–" : r.lift.toFixed(2) + "×"}</span>${liftBar(r.lift)}</div></td>
+      <td class="r num ${r.flagged_move < 0 ? "bad" : r.flagged_move > 0 ? "good" : ""}">${pct(r.flagged_move)}</td>
+      <td class="r num ${r.passed_move < 0 ? "bad" : r.passed_move > 0 ? "good" : ""}">${pct(r.passed_move)}</td>
       <td><span class="chip ${chip[r.verdict]}">${text[r.verdict]}</span></td></tr>`).join("") + "</tbody>";
 
   document.getElementById("mem-note").textContent = mem.rug_wallets
@@ -548,6 +551,8 @@ function renderMethod() {
     <p>Price and liquidity are read at <strong>+1 h, +6 h and +24 h</strong>, and the current state of recent pools every 10 minutes. A live reading counts only if it lands within a quarter of the horizon (15 min for +1 h). Gaps, for example while the scout was offline, are filled from 5-minute price candles; those judge price only, since candles carry no liquidity.</p>
     <h3>“Rugs avoided”</h3>
     <p>Only skips of tokens that still had <strong>≥ ${usd(data.avoided.min_liquidity)}</strong> of liquidity at the call. Pools that were already empty aren't counted as wins.</p>
+    <h3>Tuned on this data</h3>
+    <p>On Dec 15 the check weights were retuned from the Signals tab. The dust-buy warning now starts at 30% of buys, where outcomes measurably split, and costs more. The GeckoTerminal trust score and the "own links" check no longer cost points, because flagged tokens did no worse. Wash trading, early cash-outs and top-10 concentration stay: they don't predict outright rugs, but flagged tokens' prices bled more. Replayed over past verdicts, BUYs that went bad fell from 70% to 64%, and their 24 h median went from −17% to −4%. Those numbers are in-sample, so the Signals tab keeps measuring.</p>
     <h3>Proof</h3>
     <p>Every verdict is hashed and committed onchain <strong>before</strong> its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the <code>vett_registry</code> program (${esc(g.cluster || "devnet")}). See ${tx}.</p>`;
   document.getElementById("footer").innerHTML = `Data from CoinGecko / GeckoTerminal. Not financial advice.`;

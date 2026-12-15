@@ -351,6 +351,8 @@ async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> a
         flagged_bad: usize,
         passed: usize,
         passed_bad: usize,
+        flagged_moves: Vec<f64>,
+        passed_moves: Vec<f64>,
     }
     let mut by: BTreeMap<String, Tally> = BTreeMap::new();
     let (mut tokens, mut tokens_bad) = (0usize, 0usize);
@@ -362,6 +364,9 @@ async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> a
             continue;
         }
         let went_bad = os.iter().any(|o| bad(o.label));
+        // Price move by 24 h (else the latest horizon measured): a check can protect against a
+        // slow bleed without predicting an outright rug.
+        let moved = ["24h", "6h", "1h"].iter().find_map(|h| outcomes.get(&(id, h.to_string())).and_then(|o| o.change));
         tokens += 1;
         tokens_bad += went_bad as usize;
         let checks: Vec<Value> = serde_json::from_str(&r.get::<String, _>("checks_json")).unwrap_or_default();
@@ -375,10 +380,12 @@ async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> a
                 "warn" | "fail" => {
                     t.flagged += 1;
                     t.flagged_bad += went_bad as usize;
+                    t.flagged_moves.extend(moved);
                 }
                 "pass" => {
                     t.passed += 1;
                     t.passed_bad += went_bad as usize;
+                    t.passed_moves.extend(moved);
                 }
                 _ => {}
             }
@@ -388,7 +395,10 @@ async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> a
         .into_iter()
         .filter(|(_, t)| t.flagged + t.passed > 0)
         .map(|(id, t)| {
-            json!({ "id": id, "label": t.label, "flagged": t.flagged, "flagged_bad": t.flagged_bad, "passed": t.passed, "passed_bad": t.passed_bad })
+            json!({
+                "id": id, "label": t.label, "flagged": t.flagged, "flagged_bad": t.flagged_bad, "passed": t.passed, "passed_bad": t.passed_bad,
+                "flagged_move": median(t.flagged_moves), "passed_move": median(t.passed_moves),
+            })
         })
         .collect();
     Ok(json!({ "tokens": tokens, "bad": tokens_bad, "min_liquidity": AVOIDED_MIN_LIQ, "checks": list }))
