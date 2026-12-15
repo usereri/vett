@@ -5,6 +5,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use vett_core::engine::{Action, Preset, Rules, Status, Vetting};
 
+/// Minimum realized profit on a token for a top trader to count as having profited on it.
+pub const RUG_WALLET_MIN_PNL: f64 = 100.0;
+
 #[derive(Clone)]
 pub struct Store {
     pub pool: SqlitePool,
@@ -213,7 +216,59 @@ impl Store {
         .bind(v.judgments.as_ref().map(serde_json::to_string).transpose()?)
         .execute(&self.pool)
         .await?;
-        Ok(r.last_insert_rowid())
+        let id = r.last_insert_rowid();
+        for w in &v.wallets {
+            sqlx::query(
+                "INSERT OR IGNORE INTO verdict_wallets (verdict_id, address, role, pct, pnl_usd, tokens_traded) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(&w.address)
+            .bind(w.role)
+            .bind(w.pct)
+            .bind(w.pnl_usd)
+            .bind(w.tokens_traded.map(|n| n as i64))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(id)
+    }
+
+    /// Vett's memory of rug wallets: top traders that took at least [`RUG_WALLET_MIN_PNL`] of
+    /// profit on two or more tokens whose liquidity was later pulled, and mostly on such tokens
+    /// (a sniper that profits everywhere isn't a tell). Address → symbols of those tokens.
+    pub async fn rug_wallets(&self) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        let rows = sqlx::query(
+            "WITH fate AS (
+               SELECT v.mint,
+                      MAX(o.outcome = 'lp_pulled') AS pulled,
+                      MAX(o.outcome IN ('lp_pulled', 'crashed', 'dead')) AS bad,
+                      MAX(o.outcome = 'alive' AND o.horizon = '24h') AS lived
+                 FROM verdicts v JOIN outcomes o ON o.verdict_id = v.id
+                GROUP BY v.mint)
+             SELECT w.address, v.mint, MAX(v.symbol) AS symbol, f.pulled, f.bad, f.lived
+               FROM verdict_wallets w
+               JOIN verdicts v ON v.id = w.verdict_id
+               JOIN fate f ON f.mint = v.mint
+              WHERE w.role = 'trader' AND w.pnl_usd >= ?
+              GROUP BY w.address, v.mint",
+        )
+        .bind(RUG_WALLET_MIN_PNL)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut by: std::collections::HashMap<String, (Vec<String>, usize)> = std::collections::HashMap::new();
+        for r in rows {
+            let e = by.entry(r.get("address")).or_default();
+            if r.get::<i64, _>("pulled") == 1 {
+                e.0.push(r.get::<Option<String>, _>("symbol").unwrap_or_else(|| "?".into()));
+            } else if r.get::<i64, _>("bad") == 0 && r.get::<i64, _>("lived") == 1 {
+                e.1 += 1;
+            }
+        }
+        Ok(by
+            .into_iter()
+            .filter(|(_, (rugs, lived))| rugs.len() >= 2 && rugs.len() as f64 >= 3.0 * *lived as f64)
+            .map(|(a, (rugs, _))| (a, rugs))
+            .collect())
     }
 
     pub async fn counts_since(&self, since: i64) -> Result<Counts> {

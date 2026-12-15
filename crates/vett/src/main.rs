@@ -167,7 +167,7 @@ async fn main() -> Result<()> {
             if let Some(m) = min_age {
                 rules.min_age_minutes = m;
             }
-            let engine = engine_from_env()?;
+            let engine = engine_from_env()?.with_wallet_book(Arc::new(vett_core::engine::WalletBook::default()));
             let store = store::Store::open(&db).await?;
             let registry_on = std::env::var("VETT_REGISTRY_COMMIT").as_deref() != Ok("0");
             let load_registry = || {

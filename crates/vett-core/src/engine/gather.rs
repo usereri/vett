@@ -2,8 +2,9 @@
 
 use super::early::{EarlySelling, early_selling};
 use super::trades::{TradeStats, analyze};
+use super::wallets::{self, HolderWallet, RepeatHit, WalletBook, WalletIntel, WalletSeen};
 use crate::coingecko::types::{
-    LiquidityEventAttributes, LiquidityKind, PoolAttributes, TokenInfoAttributes, TopHolder, TradeAttributes, num,
+    LiquidityEventAttributes, LiquidityKind, PoolAttributes, TokenInfoAttributes, TopHolder, TopTrader, TradeAttributes, json_num, num,
 };
 use crate::coingecko::{CgResponse, CoinGecko};
 use crate::facts::{FactSet, Source, SourceKind, Unit, links};
@@ -37,6 +38,11 @@ pub struct Evidence {
     pub top_holders: Option<Vec<TopHolder>>,
     /// Tokens top traders sold beyond their DEX buys (Analyst+).
     pub early_selling: Option<EarlySelling>,
+    pub top_traders: Option<Vec<TopTrader>>,
+    /// Largest token accounts' owners read onchain (when CoinGecko has no holder list yet).
+    pub onchain_owners: Option<Vec<holders::OwnerShare>>,
+    /// Large holders' trading histories and Vett's memory of rug wallets.
+    pub wallets: Option<WalletIntel>,
     /// Top-10 share excluding pool vaults, from top holders (preferred) or CoinGecko distribution.
     pub top10_pct: Option<f64>,
     pub top10_source: Option<&'static str>,
@@ -294,6 +300,7 @@ impl Evidence {
                     f.add("early.sold_vs_liquidity_pct", (e.usd / liq * 100.0).round(), src, Some(Unit::Pct));
                 }
                 self.early_selling = Some(e);
+                self.top_traders = Some(r.body.data.attributes.traders.clone());
             }
             Some(Err(e)) => self.errors.push(format!("top traders: {e}")),
             None => {}
@@ -318,6 +325,110 @@ impl Evidence {
 }
 
 impl Evidence {
+    /// Holders that are people, largest first, with their share of supply (percent): CoinGecko's
+    /// top holders, else the largest accounts read onchain. Pools, known pool authorities and
+    /// program accounts are left out.
+    fn human_holders(&self) -> Vec<(String, f64)> {
+        let pool = self.pool_address.as_deref();
+        let person = |a: &str| Some(a) != pool && !POOL_AUTHORITIES.contains(&a) && !holders::is_program_owned(a);
+        let cg: Vec<(String, f64)> = self
+            .top_holders
+            .iter()
+            .flatten()
+            .filter(|h| person(&h.address))
+            .map(|h| (h.address.clone(), h.percentage.as_deref().and_then(|p| p.parse::<f64>().ok()).unwrap_or(0.0)))
+            .collect();
+        if !cg.is_empty() {
+            return cg;
+        }
+        self.onchain_owners.iter().flatten().filter(|o| !o.program_owned && person(&o.owner)).map(|o| (o.owner.clone(), o.pct)).collect()
+    }
+
+    /// Stage 3: profiles the largest holders with CoinGecko wallet PnL (one call each, cached),
+    /// and looks every holder and top trader up in Vett's memory of rug wallets.
+    pub async fn load_wallets(&mut self, cg: &CoinGecko, book: Option<&WalletBook>) {
+        if !cg.has_analyst() {
+            return;
+        }
+        let targets: Vec<(String, f64)> =
+            self.human_holders().into_iter().filter(|h| h.1 >= wallets::MIN_HOLDER_PCT).take(wallets::MAX_PROFILED).collect();
+        let mut profiled = Vec::with_capacity(targets.len());
+        let mut endpoint = None;
+        for (address, pct) in targets {
+            let (tokens_traded, realized_pnl_usd) = match cg.wallet_pnl(NETWORK, &address).await {
+                Ok(r) => {
+                    endpoint.get_or_insert((r.endpoint.clone(), r.fetched_at.clone()));
+                    let a = &r.body.data.attributes;
+                    (Some(a.total_tokens.unwrap_or(0)), json_num(&a.total_realized_pnl_usd))
+                }
+                // A wallet with no DEX history at all comes back 404.
+                Err(e) if e.status() == Some(404) => (Some(0), None),
+                Err(e) => {
+                    self.errors.push(format!("wallet pnl: {e}"));
+                    (None, None)
+                }
+            };
+            profiled.push(HolderWallet { address, pct, tokens_traded, realized_pnl_usd });
+        }
+        let mut intel = WalletIntel::from_profiles(profiled);
+
+        intel.memory_checked = book.is_some();
+        if let Some(book) = book.filter(|b| !b.is_empty()) {
+            let mut seen = std::collections::HashSet::new();
+            let holders = self.human_holders().into_iter().map(|h| (h.0, "holder"));
+            let traders = self.top_traders.iter().flatten().map(|t| (t.address.clone(), "trader"));
+            for (address, role) in holders.chain(traders).collect::<Vec<_>>() {
+                if seen.insert(address.clone())
+                    && let Some(rugged) = book.lookup(&address)
+                {
+                    intel.repeat.push(RepeatHit { address, role, rugged });
+                }
+            }
+        }
+
+        let src = match &endpoint {
+            Some((ep, at)) => Source::new(SourceKind::Coingecko, "CoinGecko wallet PnL (top holders)", links::gt_token(NETWORK, &self.mint))
+                .endpoint(ep.clone())
+                .fetched_at(at.clone()),
+            None => Source::new(SourceKind::Coingecko, "CoinGecko wallet PnL (top holders)", links::gt_token(NETWORK, &self.mint)),
+        };
+        let f = &mut self.facts;
+        let profiled_n = intel.profiled.iter().filter(|w| w.tokens_traded.is_some()).count();
+        f.add("wallets.profiled", profiled_n, src.clone(), Some(Unit::Count));
+        f.add("wallets.fresh", intel.fresh, src.clone(), Some(Unit::Count));
+        f.add("wallets.fresh_pct", (intel.fresh_pct * 10.0).round() / 10.0, src.clone(), Some(Unit::Pct));
+        f.add("wallets.bot_pct", (intel.bot_pct * 10.0).round() / 10.0, src.clone(), Some(Unit::Pct));
+        f.add("wallets.cluster_size", intel.cluster.map(|c| c.0).unwrap_or(0), src.clone(), Some(Unit::Count));
+        let book_src = Source::new(SourceKind::Derived, "Vett wallet memory (top traders of tokens later rugged)", links::gt_token(NETWORK, &self.mint))
+            .endpoint("verdict_wallets + outcomes");
+        f.add("wallets.repeat", intel.repeat.len(), book_src, Some(Unit::Count));
+        self.wallets = Some(intel);
+    }
+
+    /// Wallets worth remembering with this verdict: large holders and top traders.
+    pub fn wallets_seen(&self) -> Vec<WalletSeen> {
+        let profiles: std::collections::HashMap<&str, &HolderWallet> =
+            self.wallets.iter().flat_map(|w| &w.profiled).map(|w| (w.address.as_str(), w)).collect();
+        let holders = self.human_holders().into_iter().take(20).map(|(address, pct)| {
+            let p = profiles.get(address.as_str());
+            WalletSeen {
+                role: "holder",
+                pct: Some(pct),
+                pnl_usd: p.and_then(|p| p.realized_pnl_usd),
+                tokens_traded: p.and_then(|p| p.tokens_traded),
+                address,
+            }
+        });
+        let traders = self.top_traders.iter().flatten().take(20).map(|t| WalletSeen {
+            address: t.address.clone(),
+            role: "trader",
+            pct: None,
+            pnl_usd: num(t.realized_pnl_usd.as_ref()),
+            tokens_traded: None,
+        });
+        holders.chain(traders).collect()
+    }
+
     /// Onchain fallbacks: holder concentration when CoinGecko has no holder list, and the
     /// developer wallet's real balance.
     async fn load_onchain_holders(&mut self, rpc: &SolanaRpc) {
@@ -345,6 +456,7 @@ impl Evidence {
                 self.facts.add("holders.program_owned_pct", (c.program_owned_pct * 100.0).round() / 100.0, src, Some(Unit::Pct));
                 self.top10_pct = Some(c.top10_pct);
                 self.top10_source = Some("onchain largest accounts, program-owned excluded");
+                self.onchain_owners = Some(c.owners);
             }
             Some(Err(e)) => self.errors.push(format!("onchain holders: {e}")),
             None => {}

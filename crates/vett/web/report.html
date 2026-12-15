@@ -139,6 +139,7 @@
     <nav aria-label="Sections">
       <a href="#overview">Overview</a>
       <a href="#calls">Calls</a>
+      <a href="#signals">Signals</a>
       <a href="#autopilot">Autopilot</a>
       <a href="#method">Method</a>
     </nav>
@@ -224,6 +225,38 @@
     </section>
   </div>
 
+  <!-- Signals -->
+  <div class="view" id="v-signals">
+    <div class="hero">
+      <h1>Which warnings predict a rug</h1>
+      <p id="sig-lede">Loading…</p>
+    </div>
+    <section class="kpis" id="sig-kpis"></section>
+    <section>
+      <header>
+        <div>
+          <h2>Every check, measured</h2>
+          <p>Went bad within 24 h when the check flagged the token, against when it passed. Lift above 1× means the warning predicts trouble.</p>
+        </div>
+      </header>
+      <div class="table"><div class="scroll"><table id="sig-table"></table></div></div>
+    </section>
+    <div class="two">
+      <section>
+        <header><div><h2>New: wallet signals</h2><p>Built from CoinGecko wallet PnL on each token's largest holders, plus Vett's own memory.</p></div></header>
+        <div class="card prose" style="max-width:none;gap:12px">
+          <p><strong>Fresh-wallet holders.</strong> Holders that have traded 3 tokens or fewer, ever, and together hold 10%+ of supply. Usually one team's allocation split across new wallets.</p>
+          <p><strong>Look-alike holders.</strong> Three or more large holders with nearly the same trading history size. Small histories suggest a bundle created together; thousands of tokens each suggest one sniper operation running many wallets.</p>
+          <p><strong>Wallets seen in rugs.</strong> A holder or top trader that took profit early on two or more tokens whose liquidity was later pulled, and rarely on tokens that survived.</p>
+        </div>
+      </section>
+      <section>
+        <header><div><h2>Wallet memory</h2><p id="mem-note"></p></div></header>
+        <ul class="table list" id="mem-list"></ul>
+      </section>
+    </div>
+  </div>
+
   <!-- Autopilot -->
   <div class="view" id="v-autopilot">
     <div class="hero">
@@ -274,7 +307,7 @@ const PER_PAGE = 25;
 // Routing between the four views.
 function route() {
   const v = (location.hash.slice(1) || "overview").split("?")[0];
-  const name = ["overview", "calls", "autopilot", "method"].includes(v) ? v : "overview";
+  const name = ["overview", "calls", "signals", "autopilot", "method"].includes(v) ? v : "overview";
   document.querySelectorAll(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + name));
   document.querySelectorAll("nav a").forEach(a => { if (a.getAttribute("href") === "#" + name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   window.scrollTo(0, 0);
@@ -414,6 +447,57 @@ document.getElementById("avoided-all").addEventListener("click", () => {
   if (data) renderCalls();
 });
 
+/* ---------- Signals ---------- */
+const NEW_SIGNALS = new Set(["fresh_holders", "lookalike_holders", "rug_wallets"]);
+const MIN_N = 10;
+function renderSignals() {
+  const sg = data.signals, mem = data.wallet_memory;
+  const base = sg.tokens ? sg.bad / sg.tokens : null;
+  document.getElementById("sig-lede").textContent =
+    `${sg.tokens} tokens with at least ${usd(sg.min_liquidity)} of liquidity when Vett looked closely. ${share(sg.bad, sg.tokens)} of them rugged, crashed or died within 24 hours, so a useful warning has to beat that.`;
+  const rows = sg.checks.map(c => {
+    const fr = c.flagged ? c.flagged_bad / c.flagged : null, pr = c.passed ? c.passed_bad / c.passed : null;
+    const lift = fr != null && pr ? fr / pr : null;
+    const enough = c.flagged >= MIN_N && c.passed >= MIN_N;
+    const verdict = !enough ? "early" : lift >= 1.15 ? "predicts" : lift <= 0.85 ? "inverse" : "no edge";
+    return { ...c, fr, pr, lift, enough, verdict };
+  }).filter(r => r.flagged + r.passed >= 3);
+  const order = { predicts: 0, "no edge": 1, inverse: 2, early: 3 };
+  rows.sort((a, b) => order[a.verdict] - order[b.verdict] || (b.lift ?? 0) - (a.lift ?? 0));
+  const best = rows.filter(r => r.verdict === "predicts");
+  document.getElementById("sig-kpis").innerHTML = [
+    ["Baseline", share(sg.bad, sg.tokens), `of ${sg.tokens} liquid tokens went bad`],
+    ["Predictive checks", `${best.length} of ${rows.filter(r => r.enough).length}`, best.length ? `best: ${best[0].label} ${best[0].lift.toFixed(2)}×` : "with enough data"],
+    ["Wallets recorded", mem.recorded.toLocaleString(), `holders and top traders of ${mem.tokens.toLocaleString()} tokens`],
+    ["Known rug wallets", mem.rug_wallets.toLocaleString(), "profited before 2+ liquidity pulls"],
+  ].map(([l, v, sub]) => `<div class="card kpi"><div class="eyebrow">${esc(l)}</div><div class="value num">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
+  const chip = { predicts: "badc", inverse: "acc", "no edge": "", early: "watch" };
+  const text = { predicts: "predicts rugs", inverse: "flags survivors", "no edge": "no edge", early: "collecting" };
+  const liftBar = l => {
+    if (l == null) return "";
+    const w = Math.min(50, Math.abs(Math.log2(l)) * 50);
+    return `<div class="split" style="width:120px;background:var(--sunken);position:relative"><i style="position:absolute;top:0;bottom:0;${l >= 1 ? `left:50%;width:${w}%;background:var(--bad)` : `right:50%;width:${w}%;background:var(--good)`}"></i><i style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--faint)"></i></div>`;
+  };
+  document.getElementById("sig-table").innerHTML =
+    `<thead><tr><th>Check</th><th class="r">Flagged</th><th class="r">Bad if flagged</th><th class="r">Bad if passed</th><th>Lift</th><th>Reading</th></tr></thead><tbody>` +
+    rows.map(r => `<tr>
+      <td><span class="tok">${esc(r.label)}</span>${NEW_SIGNALS.has(r.id) ? ` <span class="chip acc">new</span>` : ""}</td>
+      <td class="r num">${r.flagged}<span class="sub2">of ${r.flagged + r.passed}</span></td>
+      <td class="r num">${r.fr == null ? "–" : pct2(r.fr)}</td>
+      <td class="r num">${r.pr == null ? "–" : pct2(r.pr)}</td>
+      <td><div style="display:flex;align-items:center;gap:10px"><span class="num" style="min-width:42px;font-weight:600">${r.lift == null ? "–" : r.lift.toFixed(2) + "×"}</span>${liftBar(r.lift)}</div></td>
+      <td><span class="chip ${chip[r.verdict]}">${text[r.verdict]}</span></td></tr>`).join("") + "</tbody>";
+
+  document.getElementById("mem-note").textContent = mem.rug_wallets
+    ? `Wallets that took profit early on tokens whose liquidity was later pulled.`
+    : `Recording holders and top traders with every deep check since this release. Wallets show up here once they've profited before two liquidity pulls.`;
+  document.getElementById("mem-list").innerHTML = mem.worst.length
+    ? mem.worst.map(w => `<li><div class="line"><a class="tok" href="https://solscan.io/account/${esc(w.address)}" target="_blank" rel="noopener"><code>${esc(w.address.slice(0, 4))}…${esc(w.address.slice(-4))}</code></a>
+        <span class="chip badc" style="margin-left:auto">${w.rugs.length} rugs</span></div><div class="reason">${esc(w.rugs.join(", "))}</div></li>`).join("")
+    : `<li class="empty">${mem.recorded.toLocaleString()} wallets recorded so far. None has profited before two liquidity pulls yet.</li>`;
+}
+const pct2 = x => `${Math.round(x * 100)}%`;
+
 /* ---------- Autopilot ---------- */
 function renderAutopilot() {
   const ap = data.autopilot;
@@ -476,7 +560,7 @@ async function load() {
     if (data.error) throw new Error(data.error);
     document.getElementById("err").innerHTML = "";
     document.getElementById("updated").textContent = `Updated ${ago(data.generated_at)}`;
-    renderOverview(); renderCalls(); renderAutopilot(); renderMethod();
+    renderOverview(); renderCalls(); renderSignals(); renderAutopilot(); renderMethod();
   } catch (e) {
     document.getElementById("err").innerHTML = `<div class="err">Couldn't load the report: ${esc(e.message)}</div>`;
   }

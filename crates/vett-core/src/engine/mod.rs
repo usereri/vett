@@ -11,6 +11,7 @@ pub mod early;
 pub mod gather;
 pub mod rules;
 pub mod trades;
+pub mod wallets;
 
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ pub use decide::{Action, Decision};
 pub use gather::Evidence;
 pub use rules::{Preset, Rules};
 pub use trades::TradeStats;
+pub use wallets::{WalletBook, WalletIntel, WalletSeen};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,6 +52,9 @@ pub struct Vetting {
     pub judgments: Option<TokenJudgments>,
     pub trade_stats: Option<TradeStats>,
     pub facts: FactSet,
+    /// Large holders and top traders, kept so later outcomes can be tied back to wallets.
+    #[serde(skip)]
+    pub wallets: Vec<WalletSeen>,
     pub errors: Vec<String>,
     pub preset: Preset,
     pub vetted_at: String,
@@ -72,11 +77,18 @@ pub struct Engine {
     pub cg: Arc<CoinGecko>,
     pub rpc: Arc<SolanaRpc>,
     pub jev: Option<Arc<Jev>>,
+    pub wallet_book: Option<Arc<WalletBook>>,
 }
 
 impl Engine {
     pub fn new(cg: Arc<CoinGecko>, rpc: Arc<SolanaRpc>, jev: Option<Arc<Jev>>) -> Self {
-        Self { cg, rpc, jev }
+        Self { cg, rpc, jev, wallet_book: None }
+    }
+
+    /// Lets the engine recognise wallets that profited before earlier rugs.
+    pub fn with_wallet_book(mut self, book: Arc<WalletBook>) -> Self {
+        self.wallet_book = Some(book);
+        self
     }
 
     /// Gathers evidence once and judges it with `rules`.
@@ -122,6 +134,7 @@ impl Engine {
             return Ok((ev, Stage::Screened));
         }
         ev.load_deep(&self.cg, &self.rpc, self.jev.as_deref()).await;
+        ev.load_wallets(&self.cg, self.wallet_book.as_deref()).await;
         Ok((ev, Stage::Full))
     }
 }
@@ -144,6 +157,7 @@ pub fn judge(ev: &Evidence, stage: Stage, rules: &Rules) -> Vetting {
         judgments: ev.judgments.clone(),
         trade_stats: ev.trade_stats.clone(),
         facts: ev.facts.clone(),
+        wallets: ev.wallets_seen(),
         errors: ev.errors.clone(),
         preset: rules.preset,
         vetted_at: now_iso(),

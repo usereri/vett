@@ -236,6 +236,8 @@ async fn build(store: &Store) -> anyhow::Result<Value> {
         "skip_reasons": reasons.into_iter().take(10).map(|(l, n)| json!({ "label": l, "count": n })).collect::<Vec<_>>(),
         "autopilot": autopilot(store).await?,
         "registry": registry(store).await?,
+        "signals": signals(store, &outcomes).await?,
+        "wallet_memory": wallet_memory(store).await?,
         "recent": recent,
     }))
 }
@@ -329,5 +331,84 @@ async fn registry(store: &Store) -> anyhow::Result<Value> {
         "last_tx": last.as_ref().and_then(|l| l.get::<Option<String>, _>("tx_signature")),
         "cluster": last.as_ref().and_then(|l| l.get::<Option<String>, _>("cluster")),
         "last_at": last.as_ref().and_then(|l| l.get::<Option<i64>, _>("committed_at")),
+    }))
+}
+
+/// Signal lab: for each check, how often the tokens it flagged went bad within 24 h, against the
+/// tokens it passed. Uses each token's first deep (full) verdict and only tokens that had at least
+/// `AVOIDED_MIN_LIQ` of liquidity then, so empty pools don't count as easy rugs.
+async fn signals(store: &Store, outcomes: &HashMap<(i64, String), Outcome>) -> anyhow::Result<Value> {
+    let rows = sqlx::query(
+        "SELECT id, checks_json FROM verdicts WHERE id IN (SELECT MIN(id) FROM verdicts WHERE stage = 'full' GROUP BY mint) AND reserve_usd >= ?",
+    )
+    .bind(AVOIDED_MIN_LIQ)
+    .fetch_all(&store.pool)
+    .await?;
+    #[derive(Default)]
+    struct Tally {
+        label: String,
+        flagged: usize,
+        flagged_bad: usize,
+        passed: usize,
+        passed_bad: usize,
+    }
+    let mut by: BTreeMap<String, Tally> = BTreeMap::new();
+    let (mut tokens, mut tokens_bad) = (0usize, 0usize);
+    for r in rows {
+        let id: i64 = r.get("id");
+        let os: Vec<&Outcome> =
+            ["1h", "6h", "24h"].iter().filter_map(|h| outcomes.get(&(id, h.to_string()))).filter(|o| o.label != "unknown").collect();
+        if os.is_empty() {
+            continue;
+        }
+        let went_bad = os.iter().any(|o| bad(o.label));
+        tokens += 1;
+        tokens_bad += went_bad as usize;
+        let checks: Vec<Value> = serde_json::from_str(&r.get::<String, _>("checks_json")).unwrap_or_default();
+        for c in checks {
+            let (Some(cid), Some(status)) = (c["id"].as_str(), c["status"].as_str()) else { continue };
+            let t = by.entry(cid.to_string()).or_default();
+            if t.label.is_empty() {
+                t.label = c["label"].as_str().unwrap_or(cid).to_string();
+            }
+            match status {
+                "warn" | "fail" => {
+                    t.flagged += 1;
+                    t.flagged_bad += went_bad as usize;
+                }
+                "pass" => {
+                    t.passed += 1;
+                    t.passed_bad += went_bad as usize;
+                }
+                _ => {}
+            }
+        }
+    }
+    let list: Vec<Value> = by
+        .into_iter()
+        .filter(|(_, t)| t.flagged + t.passed > 0)
+        .map(|(id, t)| {
+            json!({ "id": id, "label": t.label, "flagged": t.flagged, "flagged_bad": t.flagged_bad, "passed": t.passed, "passed_bad": t.passed_bad })
+        })
+        .collect();
+    Ok(json!({ "tokens": tokens, "bad": tokens_bad, "min_liquidity": AVOIDED_MIN_LIQ, "checks": list }))
+}
+
+/// How much Vett has learned about wallets: recorded wallets and the rug-wallet memory.
+async fn wallet_memory(store: &Store) -> anyhow::Result<Value> {
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT address) FROM verdict_wallets").fetch_one(&store.pool).await?;
+    let tokens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT v.mint) FROM verdict_wallets w JOIN verdicts v ON v.id = w.verdict_id",
+    )
+    .fetch_one(&store.pool)
+    .await?;
+    let rug = store.rug_wallets().await?;
+    let mut top: Vec<(&String, &Vec<String>)> = rug.iter().collect();
+    top.sort_by_key(|(_, r)| std::cmp::Reverse(r.len()));
+    Ok(json!({
+        "recorded": recorded,
+        "tokens": tokens,
+        "rug_wallets": rug.len(),
+        "worst": top.into_iter().take(8).map(|(a, r)| json!({ "address": a, "rugs": r })).collect::<Vec<_>>(),
     }))
 }

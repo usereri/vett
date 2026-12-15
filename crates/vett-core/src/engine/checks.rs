@@ -71,6 +71,7 @@ pub fn run_checks(ev: &Evidence, rules: &Rules) -> Vec<CheckResult> {
     wash(&mut c, rules);
     dust(&mut c, rules);
     early_cashout(&mut c);
+    wallet_intel(&mut c);
     gt_score(&mut c, rules);
     token_age(&mut c, rules);
     pumpfun(&mut c, rules);
@@ -396,6 +397,102 @@ fn early_cashout(c: &mut Ctx) {
         c.push("early_cashout", L, Status::Warn, -10, false, detail, k);
     } else {
         c.push("early_cashout", L, Status::Pass, 0, false, detail, k);
+    }
+}
+
+/// Look-alike wallets with at least this much history are a sniper farm rather than a bundle.
+const SNIPER_FARM_MIN_TOKENS: u64 = 500;
+/// Fresh wallets holding at least this share of supply (percent) are flagged.
+const FRESH_SUPPLY_PCT: f64 = 10.0;
+
+/// Wallet-history signals. Warnings only, until the report's signal table shows they predict rugs.
+fn wallet_intel(c: &mut Ctx) {
+    use super::wallets::{CLUSTER_MIN_WALLETS, FRESH_MAX_TOKENS};
+    let Some(w) = &c.ev.wallets else {
+        for (id, l) in [("fresh_holders", "Fresh-wallet holders"), ("lookalike_holders", "Look-alike holders"), ("rug_wallets", "Wallets seen in rugs")] {
+            c.push(id, l, Status::Unknown, 0, false, "No wallet data.", &[]);
+        }
+        return;
+    };
+    let profiled = w.profiled.iter().filter(|p| p.tokens_traded.is_some()).count();
+
+    const F: &str = "Fresh-wallet holders";
+    let kf = &["wallets.fresh", "wallets.fresh_pct", "wallets.profiled"];
+    if profiled == 0 {
+        c.push("fresh_holders", F, Status::Unknown, 0, false, "No large holders to profile.", kf);
+    } else if w.fresh_pct >= FRESH_SUPPLY_PCT {
+        c.push(
+            "fresh_holders",
+            F,
+            Status::Warn,
+            -10,
+            false,
+            format!(
+                "{} of the {profiled} largest holders {} traded {FRESH_MAX_TOKENS} tokens or fewer, ever, and {} {:.1}% of supply: usually a team or bundle allocation split across new wallets.",
+                w.fresh,
+                if w.fresh == 1 { "has" } else { "have" },
+                if w.fresh == 1 { "holds" } else { "hold" },
+                w.fresh_pct
+            ),
+            kf,
+        );
+    } else {
+        c.push(
+            "fresh_holders",
+            F,
+            Status::Pass,
+            0,
+            false,
+            format!("{} of the {profiled} largest holders are fresh wallets ({:.1}% of supply).", w.fresh, w.fresh_pct),
+            kf,
+        );
+    }
+
+    const C: &str = "Look-alike holders";
+    let kc = &["wallets.cluster_size", "wallets.profiled"];
+    match w.cluster {
+        Some((n, lo, hi)) if n >= CLUSTER_MIN_WALLETS => c.push(
+            "lookalike_holders",
+            C,
+            Status::Warn,
+            -8,
+            false,
+            if lo >= SNIPER_FARM_MIN_TOKENS {
+                format!("{n} large holders have each traded {lo}–{hi} tokens: one sniper operation running many wallets, ready to sell together.")
+            } else {
+                format!("{n} large holders have each traded {lo}–{hi} tokens: wallets that look created and run together.")
+            },
+            kc,
+        ),
+        _ if profiled == 0 => c.push("lookalike_holders", C, Status::Unknown, 0, false, "No large holders to profile.", kc),
+        _ => c.push("lookalike_holders", C, Status::Pass, 0, false, "Large holders have unrelated trading histories.", kc),
+    }
+
+    const R: &str = "Wallets seen in rugs";
+    let kr = &["wallets.repeat"];
+    if !w.memory_checked {
+        c.push("rug_wallets", R, Status::Unknown, 0, false, "Wallet memory not loaded (one-off check).", kr);
+    } else if w.repeat.is_empty() {
+        c.push("rug_wallets", R, Status::Pass, 0, false, "No holder or top trader is in Vett's memory of rug wallets.", kr);
+    } else {
+        let mut tokens: Vec<&str> = w.repeat.iter().flat_map(|r| r.rugged.iter().map(String::as_str)).collect();
+        tokens.sort_unstable();
+        tokens.dedup();
+        let shown = tokens.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+        let more = if tokens.len() > 4 { format!(" and {} more", tokens.len() - 4) } else { String::new() };
+        c.push(
+            "rug_wallets",
+            R,
+            Status::Warn,
+            -12,
+            false,
+            format!(
+                "{} wallet{} here profited early on tokens Vett later saw rugged: {shown}{more}.",
+                w.repeat.len(),
+                if w.repeat.len() == 1 { "" } else { "s" }
+            ),
+            kr,
+        );
     }
 }
 

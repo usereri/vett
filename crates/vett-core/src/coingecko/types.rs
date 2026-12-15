@@ -270,6 +270,19 @@ pub struct OhlcvAttributes {
     pub ohlcv_list: Vec<[f64; 6]>,
 }
 
+/// `/onchain/wallets/{address}/pnl`: a wallet's whole trading history, summed.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WalletPnlAttributes {
+    pub wallet_address: Option<String>,
+    /// A string, or the number `0` for wallets with no history.
+    #[serde(default)]
+    pub total_realized_pnl_usd: serde_json::Value,
+    #[serde(default)]
+    pub total_unrealized_pnl_usd: serde_json::Value,
+    /// Distinct tokens this wallet ever traded on a DEX.
+    pub total_tokens: Option<u64>,
+}
+
 pub type Pool = Resource<PoolAttributes>;
 pub type TokenInfo = Resource<TokenInfoAttributes>;
 pub type Token = Resource<TokenAttributes>;

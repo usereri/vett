@@ -111,6 +111,12 @@ impl Scout {
                 _ = report.tick() => me.print_report(started).await,
                 _ = outcomes.tick() => {
                     if me.notifier.is_some() { me.measure_outcomes().await }
+                    if let Some(book) = &me.engine.wallet_book {
+                        match me.store.rug_wallets().await {
+                            Ok(m) => { book.replace(m); tracing::debug!(wallets = book.len(), "rug wallet memory"); }
+                            Err(e) => tracing::warn!(error = %e, "rug wallet memory"),
+                        }
+                    }
                     match crate::outcomes::measure_verdicts(&me.store, &me.engine.cg).await {
                         Ok(0) => {}
                         Ok(n) => tracing::info!(n, "verdict outcomes measured"),

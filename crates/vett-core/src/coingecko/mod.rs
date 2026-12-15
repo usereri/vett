@@ -309,6 +309,21 @@ impl CoinGecko {
         .await
     }
 
+    /// Analyst+. A wallet's trading history on `network` (totals only: `per_page=1`). Cached for
+    /// 6 h: the same bot and insider wallets show up across many new tokens.
+    pub async fn wallet_pnl(
+        &self,
+        network: &str,
+        address: &str,
+    ) -> Result<CgResponse<JsonApi<Resource<WalletPnlAttributes>>>, CgError> {
+        self.get(
+            &format!("/onchain/wallets/{address}/pnl"),
+            &[("networks", network), ("per_page", "1")],
+            Some(Duration::from_secs(6 * 3600)),
+        )
+        .await
+    }
+
     /// Price guard reference. Works keyless via the public API too.
     pub async fn onchain_token_price(
         &self,
