@@ -56,15 +56,15 @@ All presets drop live mint or freeze authority, risky Token-2022 extensions, hon
 
 ## How it uses CoinGecko
 
-All onchain endpoints on the `solana` network (an Analyst plan key unlocks the starred ones):
+All onchain endpoints on the `solana` network:
 
-- **Discovery:** the new-token WebSocket channel\*, `/onchain/pools/megafilter`\*, new pools and trending pools.
-- **Vetting:** token info (security flags, holder distribution, developer holding, socials, GT score), pool and multi-pool data, pool trades, liquidity add and remove events\*, top holders\*, top traders\*.
-- **Wallets:** `/onchain/wallets/{address}/pnl`\* for each large holder's trading history.
+- **Discovery:** the new-token WebSocket channel, `/onchain/pools/megafilter`, new pools and trending pools.
+- **Vetting:** token info (security flags, holder distribution, developer holding, socials, GT score), pool and multi-pool data, pool trades, liquidity add and remove events, top holders, top traders.
+- **Wallets:** `/onchain/wallets/{address}/pnl` for each large holder's trading history.
 - **Outcomes:** batched `pools/multi` snapshots at +1 h, +6 h and +24 h, and 5-minute pool OHLCV to backfill gaps.
 - **Trading:** the latest pool trade price (or onchain simple price) is the reference for Autopilot's and Blinks' price guard against Jupiter quotes.
 
-Responses are cached with per-endpoint TTLs and calls are rate-limited. Every fact in a report carries the endpoint and fetch time it came from.
+The WebSocket channel, megafilter, liquidity events, top holders, top traders and wallet PnL need an Analyst plan key. Responses are cached with per-endpoint TTLs and calls are rate-limited. Every fact in a report carries the endpoint and fetch time it came from.
 
 ## How it uses Solana
 
