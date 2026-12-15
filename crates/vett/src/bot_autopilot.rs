@@ -27,8 +27,10 @@ fn tag(paper: bool) -> &'static str {
     if paper { "📝 Paper " } else { "" }
 }
 
-/// The /autopilot panel: mode, balance, limits, exits, results, open positions, setting buttons.
-pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Result<(String, InlineKeyboardMarkup)> {
+/// The /autopilot panel: mode, balance, limits, exits, results and open positions, with the
+/// buttons of one `view`: `main`, `settings`, or a setting's submenu (`mode`, `trade`, `cap`,
+/// `maxpos`, `exit`).
+pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset, view: &str) -> anyhow::Result<(String, InlineKeyboardMarkup)> {
     let w = ap.wallet_or_create(chat_id).await?;
     let balance = ap.balance(&w.pubkey).await.ok();
     let spent = ap.spent_24h(chat_id, w.paper).await.unwrap_or(0);
@@ -83,7 +85,8 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
     } else {
         s.push_str("Open positions:\n");
         for p in &open {
-            s.push_str(&format!("• {}\n", position_line(p)));
+            let twins = open.iter().filter(|o| o.symbol == p.symbol).count() > 1;
+            s.push_str(&format!("• {}\n", position_line(p, twins)));
         }
     }
     if w.paper {
@@ -102,44 +105,65 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
     }
 
     let mark = |on: bool, label: String| if on { format!("● {label}") } else { label };
-    let mut mode_row = vec![
-        InlineKeyboardButton::callback(mark(!w.paper, "Live (real SOL)".into()), "ap:paper:0"),
-        InlineKeyboardButton::callback(mark(w.paper, "Paper (virtual)".into()), "ap:paper:1"),
-    ];
-    if w.paper {
-        mode_row.push(InlineKeyboardButton::callback(format!("Reset to {} SOL", sol(PAPER_START)), "ap:paperreset:0"));
-    }
-    let kb = InlineKeyboardMarkup::new(vec![
-        vec![if w.enabled {
-            InlineKeyboardButton::callback("Turn Autopilot off", "ap:enabled:0")
-        } else {
-            InlineKeyboardButton::callback("Turn Autopilot on", "ap:enabled:1")
-        }],
-        mode_row,
-        TRADE_CHOICES
-            .iter()
-            .map(|&l| InlineKeyboardButton::callback(mark(w.trade_lamports == l, format!("{} SOL/trade", sol(l))), format!("ap:trade:{l}")))
-            .collect(),
-        CAP_CHOICES
-            .iter()
-            .map(|&l| InlineKeyboardButton::callback(mark(w.daily_cap_lamports == l, format!("{} SOL/day", sol(l))), format!("ap:cap:{l}")))
-            .collect(),
-        MAX_POS_CHOICES
-            .iter()
-            .map(|&n| InlineKeyboardButton::callback(mark(w.max_positions == n, format!("max {n} open")), format!("ap:maxpos:{n}")))
-            .collect(),
-        PROFILES
-            .iter()
-            .map(|p| {
-                let first = p.trims.first().map(|t| t.gain * 100.0).unwrap_or(0.0);
-                InlineKeyboardButton::callback(
-                    mark(w.exit_profile == p.name, format!("{} −{:.0}/+{:.0}%…", p.name, p.stop_loss * 100.0, first)),
-                    format!("ap:exit:{}", p.name),
-                )
-            })
-            .collect(),
-        vec![InlineKeyboardButton::callback("Refresh", "ap:refresh:0")],
-    ]);
+    let btn = |label: String, data: String| InlineKeyboardButton::callback(label, data);
+    let back = |to: &str| vec![btn(if to == "main" { "« Back".into() } else { "« Settings".into() }, format!("ap:view:{to}"))];
+    let profile_label = |p: &exits::ExitProfile| {
+        let first = p.trims.first().map(|t| t.gain * 100.0).unwrap_or(0.0);
+        format!("{}: stop −{:.0}%, first trim +{:.0}%, max {:.0} h", p.name, p.stop_loss * 100.0, first, p.max_hold_secs as f64 / 3600.0)
+    };
+    let rows: Vec<Vec<InlineKeyboardButton>> = match view {
+        "settings" => {
+            let mut r = vec![
+                vec![btn(format!("Mode: {} ›", if w.paper { "Paper" } else { "Live" }), "ap:view:mode".into())],
+                vec![btn(format!("Trade size: {} SOL ›", sol(w.trade_lamports)), "ap:view:trade".into())],
+            ];
+            if !w.paper {
+                r.push(vec![btn(format!("Daily cap: {} SOL ›", sol(w.daily_cap_lamports)), "ap:view:cap".into())]);
+            }
+            r.push(vec![btn(format!("Max open positions: {} ›", w.max_positions), "ap:view:maxpos".into())]);
+            r.push(vec![btn(format!("Exits: {} ›", w.exit_profile), "ap:view:exit".into())]);
+            r.push(back("main"));
+            r
+        }
+        "mode" => {
+            let mut r = vec![vec![
+                btn(mark(w.paper, "Paper (virtual)".into()), "ap:paper:1".into()),
+                btn(mark(!w.paper, "Live (real SOL)".into()), "ap:paper:0".into()),
+            ]];
+            if w.paper {
+                r.push(vec![btn(format!("Reset paper balance to {} SOL", sol(PAPER_START)), "ap:paperreset:0".into())]);
+            }
+            r.push(back("settings"));
+            r
+        }
+        "trade" => vec![
+            TRADE_CHOICES.iter().map(|&l| btn(mark(w.trade_lamports == l, format!("{} SOL", sol(l))), format!("ap:trade:{l}"))).collect(),
+            back("settings"),
+        ],
+        "cap" => vec![
+            CAP_CHOICES.iter().map(|&l| btn(mark(w.daily_cap_lamports == l, format!("{} SOL/day", sol(l))), format!("ap:cap:{l}"))).collect(),
+            back("settings"),
+        ],
+        "maxpos" => vec![
+            MAX_POS_CHOICES.iter().map(|&n| btn(mark(w.max_positions == n, format!("{n}")), format!("ap:maxpos:{n}"))).collect(),
+            back("settings"),
+        ],
+        "exit" => {
+            let mut r: Vec<Vec<InlineKeyboardButton>> =
+                PROFILES.iter().map(|p| vec![btn(mark(w.exit_profile == p.name, profile_label(p)), format!("ap:exit:{}", p.name))]).collect();
+            r.push(back("settings"));
+            r
+        }
+        _ => vec![
+            vec![if w.enabled {
+                btn("Turn Autopilot off".into(), "ap:enabled:0".into())
+            } else {
+                btn("Turn Autopilot on".into(), "ap:enabled:1".into())
+            }],
+            vec![btn("⚙️ Settings".into(), "ap:view:settings".into()), btn("🔄 Refresh".into(), "ap:refresh:0".into())],
+        ],
+    };
+    let kb = InlineKeyboardMarkup::new(rows);
     Ok((s, kb))
 }
 
@@ -151,8 +175,12 @@ fn preset_label(p: Preset) -> &'static str {
     }
 }
 
-fn position_line(p: &Position) -> String {
+/// One open position. `twins`: another open position has the same ticker, so `/sell` names the mint.
+fn position_line(p: &Position, twins: bool) -> String {
     let sym = html_escape(p.symbol.as_deref().unwrap_or("?"));
+    let short_mint = format!("{}…{}", &p.mint[..4.min(p.mint.len())], &p.mint[p.mint.len().saturating_sub(4)..]);
+    let chart = p.pool_address.as_deref().map(|a| format!(" · <a href=\"{}\">chart</a>", links::gt_pool("solana", a))).unwrap_or_default();
+    let sell_arg = if twins { p.mint.clone() } else { sym.clone() };
     let mins = (now() - p.opened_at).max(0) / 60;
     let tx = p.buy_sig.as_deref().map(|s| format!(" · <a href=\"{}\">buy tx</a>", solscan_tx(s))).unwrap_or_default();
     let moved = match (p.entry_price_usd, p.last_price_usd) {
@@ -161,18 +189,24 @@ fn position_line(p: &Position) -> String {
     };
     let taken = if p.sol_out_lamports > 0 { format!(", {} SOL already taken", sol(p.sol_out_lamports)) } else { String::new() };
     format!(
-        "{}<b>{sym}</b>: {} SOL in{moved}{taken}, {mins} min ago ({}){tx} · <code>/sell {sym}</code>",
+        "{}<b>{sym}</b> (<code>{short_mint}</code>): {} SOL in{moved}{taken}, {mins} min ago ({}){chart}{tx} · <code>/sell {sell_arg}</code>",
         tag(p.paper),
         sol(p.sol_in_lamports),
         p.status
     )
 }
 
-/// Applies an `ap:<field>:<value>` button. Values are checked against the offered choices.
-pub async fn on_setting(ap: &Autopilot, chat_id: i64, field: &str, value: &str) -> anyhow::Result<()> {
+/// Applies an `ap:<field>:<value>` button and returns the panel view to show next. Values are
+/// checked against the offered choices; `ap:view:<name>` only navigates.
+pub async fn on_setting(ap: &Autopilot, chat_id: i64, field: &str, value: &str) -> anyhow::Result<&'static str> {
+    const VIEWS: [&str; 7] = ["main", "settings", "mode", "trade", "cap", "maxpos", "exit"];
+    if field == "view" {
+        return VIEWS.iter().find(|v| **v == value).copied().ok_or_else(|| anyhow::anyhow!("unknown view"));
+    }
     if field == "exit" {
         ap.wallet_or_create(chat_id).await?;
-        return ap.set_exit_profile(chat_id, value).await;
+        ap.set_exit_profile(chat_id, value).await?;
+        return Ok("settings");
     }
     let v: i64 = value.parse()?;
     let allowed = match field {
@@ -181,12 +215,17 @@ pub async fn on_setting(ap: &Autopilot, chat_id: i64, field: &str, value: &str) 
         "cap" => CAP_CHOICES.contains(&(v as u64)),
         "maxpos" => MAX_POS_CHOICES.contains(&v),
         "paperreset" => true,
-        "refresh" => return Ok(()),
+        "refresh" => return Ok("main"),
         _ => false,
     };
     anyhow::ensure!(allowed, "unknown setting");
     ap.wallet_or_create(chat_id).await?;
-    ap.set(chat_id, field, v).await
+    ap.set(chat_id, field, v).await?;
+    Ok(match field {
+        "enabled" => "main",
+        "paper" | "paperreset" => "mode",
+        _ => "settings",
+    })
 }
 
 /// After a BUY alert: buy for the chat if its Autopilot is on, and reply to the alert with the result.

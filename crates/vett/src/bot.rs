@@ -77,9 +77,11 @@ impl Notifier {
             }
         };
         let mut open = false;
-        let mut by_rules: HashMap<(Preset, bool), Vetting> = HashMap::new();
+        type RulesKey = (Preset, bool, Option<u32>, Option<u64>, Option<i32>);
+        let mut by_rules: HashMap<RulesKey, Vetting> = HashMap::new();
         for chat in chats {
-            let v = by_rules.entry((chat.preset, chat.block_pumpfun)).or_insert_with(|| judge(ev, stage, &chat.rules()));
+            let key = (chat.preset, chat.block_pumpfun, chat.age_min, chat.liq_min.map(f64::to_bits), chat.buy_score);
+            let v = by_rules.entry(key).or_insert_with(|| judge(ev, stage, &chat.rules()));
             let id = ChatId(chat.chat_id);
             let action = v.decision.action;
             let prev = match self.store.alert(chat.chat_id, &v.mint).await {
@@ -160,9 +162,29 @@ impl Notifier {
         open
     }
 
-    /// The longest minimum token age any subscriber's preset asks for (minutes).
-    pub async fn max_min_age(&self) -> u32 {
-        self.store.active_chats().await.unwrap_or_default().iter().map(|c| c.rules().min_age_minutes).max().unwrap_or(0)
+    /// Token ages (minutes) at which some subscriber, or the scout itself (`base`), wants a
+    /// look, ascending: each token is vetted at each of them until it fails outright.
+    pub async fn look_ages(&self, base: u32) -> Vec<u32> {
+        let mut ages: Vec<u32> = self.store.active_chats().await.unwrap_or_default().iter().map(|c| c.rules().min_age_minutes).collect();
+        ages.push(base);
+        ages.sort_unstable();
+        ages.dedup();
+        ages
+    }
+
+    /// The cheap screen: as loose as the loosest subscriber, so no chat misses a token another
+    /// chat's rules would have dropped. Token age isn't screened; looks are scheduled by age.
+    pub async fn screen_rules(&self) -> vett_core::engine::Rules {
+        let mut r = vett_core::engine::Rules::preset(Preset::Degen);
+        r.min_age_minutes = 0;
+        for c in self.store.active_chats().await.unwrap_or_default() {
+            let cr = c.rules();
+            r.min_liquidity_usd = r.min_liquidity_usd.min(cr.min_liquidity_usd);
+            r.max_top10_pct = r.max_top10_pct.max(cr.max_top10_pct);
+            r.max_dev_holding_pct = r.max_dev_holding_pct.max(cr.max_dev_holding_pct);
+            r.max_dust_buy_share = r.max_dust_buy_share.max(cr.max_dust_buy_share);
+        }
+        r
     }
 }
 
@@ -267,7 +289,7 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
             match cmd {
                 Command::Autopilot => {
                     let preset = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.preset).unwrap_or(Preset::Balanced);
-                    match bot_autopilot::panel(ap, chat.0, preset).await {
+                    match bot_autopilot::panel(ap, chat.0, preset, "main").await {
                         Ok((text, kb)) => reply(&bot, chat, text, Some(kb)).await,
                         Err(e) => reply(&bot, chat, format!("Autopilot error: {}", html_escape(&e.to_string())), None).await,
                     }
@@ -316,6 +338,25 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
     } else if let Some(v) = data.strip_prefix("pumpfun:") {
         ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
         ctx.store.set_chat_block_pumpfun(chat.0, v == "hide").await.map_err(internal)?;
+    } else if data == "rules:custom" || data == "rules:main" {
+        ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
+        return show_rules(&bot, &q, chat, &ctx, data == "rules:custom").await;
+    } else if let Some(rest) = data.strip_prefix("ov:") {
+        ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
+        let (field, value) = rest.split_once(':').unwrap_or((rest, "0"));
+        let v: f64 = value.parse().unwrap_or(0.0);
+        let column = match field {
+            "age" if v == 0.0 || AGE_CHOICES.contains(&(v as u32)) => Some("age_min"),
+            "liq" if v == 0.0 || LIQ_CHOICES.contains(&v) => Some("liq_min"),
+            "score" if v == 0.0 || SCORE_CHOICES.contains(&(v as i32)) => Some("buy_score"),
+            _ => None,
+        };
+        if field == "reset" {
+            ctx.store.clear_chat_overrides(chat.0).await.map_err(internal)?;
+        } else if let Some(c) = column {
+            ctx.store.set_chat_override(chat.0, c, (v != 0.0).then_some(v)).await.map_err(internal)?;
+        }
+        return show_rules(&bot, &q, chat, &ctx, true).await;
     } else if let Some(rest) = data.strip_prefix("ap:").or_else(|| data.strip_prefix("wd:")) {
         let Some(ap) = ctx.autopilot.as_deref() else { return Ok(()) };
         let Some(m) = q.message.as_ref() else { return Ok(()) };
@@ -328,11 +369,12 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
             return Ok(());
         }
         let (field, value) = rest.split_once(':').unwrap_or((rest, "0"));
-        if let Err(e) = bot_autopilot::on_setting(ap, chat.0, field, value).await {
-            return reply(&bot, chat, format!("Autopilot error: {}", html_escape(&e.to_string())), None).await;
-        }
+        let view = match bot_autopilot::on_setting(ap, chat.0, field, value).await {
+            Ok(v) => v,
+            Err(e) => return reply(&bot, chat, format!("Autopilot error: {}", html_escape(&e.to_string())), None).await,
+        };
         let preset = ctx.store.chat(chat.0).await.ok().flatten().map(|c| c.preset).unwrap_or(Preset::Balanced);
-        if let Ok((text, kb)) = bot_autopilot::panel(ap, chat.0, preset).await {
+        if let Ok((text, kb)) = bot_autopilot::panel(ap, chat.0, preset, view).await {
             // Editing to identical text fails harmlessly (e.g. Refresh with nothing changed).
             let _ = bot.edit_message_text(chat, m.id(), text).parse_mode(ParseMode::Html).link_preview_options(no_preview()).reply_markup(kb).await;
         }
@@ -342,10 +384,59 @@ async fn on_callback(bot: Bot, q: CallbackQuery, ctx: Arc<BotCtx>) -> ResponseRe
     } else {
         return Ok(());
     }
-    if let Some(prefs) = ctx.store.chat(chat.0).await.map_err(internal)? {
-        reply(&bot, chat, rules_text(&prefs), Some(rules_keyboard(&prefs))).await?;
+    show_rules(&bot, &q, chat, &ctx, false).await
+}
+
+/// Redraws the rules message the button belongs to (main or customize view).
+async fn show_rules(bot: &Bot, q: &CallbackQuery, chat: ChatId, ctx: &BotCtx, custom: bool) -> ResponseResult<()> {
+    let Some(prefs) = ctx.store.chat(chat.0).await.map_err(internal)? else { return Ok(()) };
+    let kb = if custom { custom_keyboard(&prefs) } else { rules_keyboard(&prefs) };
+    match q.message.as_ref() {
+        // Editing to identical text fails harmlessly.
+        Some(m) => {
+            let _ = bot
+                .edit_message_text(chat, m.id(), rules_text(&prefs))
+                .parse_mode(ParseMode::Html)
+                .link_preview_options(no_preview())
+                .reply_markup(kb)
+                .await;
+            Ok(())
+        }
+        None => reply(bot, chat, rules_text(&prefs), Some(kb)).await,
     }
-    Ok(())
+}
+
+const AGE_CHOICES: [u32; 5] = [5, 60, 360, 1440, 4320];
+const LIQ_CHOICES: [f64; 4] = [5_000.0, 25_000.0, 50_000.0, 150_000.0];
+const SCORE_CHOICES: [i32; 4] = [70, 80, 85, 90];
+
+/// ⚙️ Customize: override the preset's minimum age, liquidity and BUY score.
+fn custom_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
+    let mark = |on: bool, label: String| if on { format!("● {label}") } else { label };
+    let preset = vett_core::engine::Rules::preset(p.preset);
+    let age = |m: u32| vett_core::engine::checks::age_text(m as i64);
+    let mut rows = vec![
+        vec![InlineKeyboardButton::callback(mark(p.age_min.is_none(), format!("Age: preset ({})", age(preset.min_age_minutes))), "ov:age:0")],
+        AGE_CHOICES.iter().map(|&m| InlineKeyboardButton::callback(mark(p.age_min == Some(m), age(m)), format!("ov:age:{m}"))).collect(),
+        vec![InlineKeyboardButton::callback(
+            mark(p.liq_min.is_none(), format!("Liquidity: preset (${})", short_usd(preset.min_liquidity_usd))),
+            "ov:liq:0",
+        )],
+        LIQ_CHOICES
+            .iter()
+            .map(|&l| InlineKeyboardButton::callback(mark(p.liq_min == Some(l), format!("${}", short_usd(l))), format!("ov:liq:{l}")))
+            .collect(),
+        vec![InlineKeyboardButton::callback(mark(p.buy_score.is_none(), format!("BUY score: preset ({})", preset.min_buy_score)), "ov:score:0")],
+        SCORE_CHOICES
+            .iter()
+            .map(|&s| InlineKeyboardButton::callback(mark(p.buy_score == Some(s), format!("≥ {s}")), format!("ov:score:{s}")))
+            .collect(),
+    ];
+    if p.customized() {
+        rows.push(vec![InlineKeyboardButton::callback("Reset to the preset", "ov:reset:0")]);
+    }
+    rows.push(vec![InlineKeyboardButton::callback("« Back", "rules:main")]);
+    InlineKeyboardMarkup::new(rows)
 }
 
 async fn vett_command(bot: &Bot, chat: ChatId, arg: &str, ctx: &BotCtx) -> ResponseResult<()> {
@@ -644,7 +735,7 @@ All presets drop live mint/freeze authority, risky Token-2022 extensions and hon
 fn rules_text(p: &ChatPrefs) -> String {
     let r = p.rules();
     format!(
-        "<b>Your rules</b> ({} preset, {} alerts{})\n\
+        "<b>Your rules</b> ({} preset{}, {} alerts{})\n\
          • mint & freeze authority revoked: required\n\
          • liquidity ≥ ${}\n\
          • top-10 holders ≤ {:.0}%\n\
@@ -655,6 +746,7 @@ fn rules_text(p: &ChatPrefs) -> String {
          • pump\u{200B}.fun launches: {}\n\
          • buy-eligible at score ≥ {}",
         preset_name(p.preset),
+        if p.customized() { ", customized" } else { "" },
         level_name(&p.min_action),
         if p.active { "" } else { ", paused" },
         short_usd(r.min_liquidity_usd),
@@ -687,6 +779,7 @@ fn rules_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback(mark(!p.block_pumpfun, "Show pump.fun"), "pumpfun:show"),
             InlineKeyboardButton::callback(mark(p.block_pumpfun, "Hide pump.fun"), "pumpfun:hide"),
         ],
+        vec![InlineKeyboardButton::callback(if p.customized() { "⚙️ Customize values (custom)" } else { "⚙️ Customize values" }, "rules:custom")],
     ])
 }
 
@@ -703,13 +796,14 @@ fn level_name(l: &str) -> &'static str {
 }
 
 fn short_usd(v: f64) -> String {
-    if v >= 1e6 {
+    let s = if v >= 1e6 {
         format!("{:.1}M", v / 1e6)
     } else if v >= 1e3 {
         format!("{:.1}k", v / 1e3)
     } else {
         format!("{v:.0}")
-    }
+    };
+    s.replace(".0M", "M").replace(".0k", "k")
 }
 
 fn age_text(min: i64) -> String {

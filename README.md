@@ -95,7 +95,7 @@ cargo test                    # unit tests
 
 ## Telegram commands
 
-`/start` subscribe and pick a preset · `/rules` show or change rules · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` agent wallet (private chat) · `/sell <ticker | all>` · `/withdraw <address> [amount]` · `/stop` pause · `/forget` delete this chat's data.
+`/start` subscribe and pick a preset · `/rules` show or change rules (⚙️ Customize overrides the preset's minimum token age, liquidity and BUY score, handy for trying Vett without waiting days) · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` agent wallet (private chat; ⚙️ Settings holds mode, paper reset, trade size, limits and exit profile) · `/sell <ticker | all>` · `/withdraw <address> [amount]` · `/stop` pause · `/forget` delete this chat's data.
 
 ## Autopilot (opt-in)
 

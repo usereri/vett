@@ -85,14 +85,34 @@ pub struct ChatPrefs {
     pub min_action: String,
     pub active: bool,
     pub block_pumpfun: bool,
+    /// Overrides of the preset's values; `None` keeps the preset's.
+    pub age_min: Option<u32>,
+    pub liq_min: Option<f64>,
+    pub buy_score: Option<i32>,
 }
 
 impl ChatPrefs {
-    /// The chat's preset plus its own toggles.
+    /// The chat's preset plus its own toggles and overrides.
     pub fn rules(&self) -> Rules {
         let mut r = Rules::preset(self.preset);
         r.block_pumpfun = self.block_pumpfun;
+        if let Some(a) = self.age_min {
+            r.min_age_minutes = a;
+            // A minimum age past the preset's pool-age window would find nothing.
+            r.max_pool_age_hours = r.max_pool_age_hours.max(a as f64 / 60.0 * 4.0);
+        }
+        if let Some(l) = self.liq_min {
+            r.min_liquidity_usd = l;
+        }
+        if let Some(s) = self.buy_score {
+            r.min_buy_score = s;
+        }
         r
+    }
+
+    /// Whether any preset value is overridden.
+    pub fn customized(&self) -> bool {
+        self.age_min.is_some() || self.liq_min.is_some() || self.buy_score.is_some()
     }
 
     pub fn wants(&self, action: Action) -> bool {
@@ -299,6 +319,9 @@ impl Store {
             min_action: r.get("min_action"),
             active: r.get::<i64, _>("active") == 1,
             block_pumpfun: r.get::<i64, _>("block_pumpfun") == 1,
+            age_min: r.get::<Option<i64>, _>("age_min").map(|v| v as u32),
+            liq_min: r.get("liq_min"),
+            buy_score: r.get::<Option<i64>, _>("buy_score").map(|v| v as i32),
         }
     }
 
@@ -313,11 +336,29 @@ impl Store {
     }
 
     pub async fn chat(&self, chat_id: i64) -> Result<Option<ChatPrefs>> {
-        let r = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun FROM chats WHERE chat_id = ?")
+        let r = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun, age_min, liq_min, buy_score FROM chats WHERE chat_id = ?")
             .bind(chat_id)
             .fetch_optional(&self.pool)
             .await?;
         Ok(r.as_ref().map(Self::chat_from_row))
+    }
+
+    /// Sets one preset override (`age_min`, `liq_min` or `buy_score`); `None` restores the preset's value.
+    pub async fn set_chat_override(&self, chat_id: i64, field: &str, value: Option<f64>) -> Result<()> {
+        let q = match field {
+            "age_min" => "UPDATE chats SET age_min = ? WHERE chat_id = ?",
+            "liq_min" => "UPDATE chats SET liq_min = ? WHERE chat_id = ?",
+            "buy_score" => "UPDATE chats SET buy_score = ? WHERE chat_id = ?",
+            _ => anyhow::bail!("unknown override {field}"),
+        };
+        sqlx::query(q).bind(value).bind(chat_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Clears every preset override.
+    pub async fn clear_chat_overrides(&self, chat_id: i64) -> Result<()> {
+        sqlx::query("UPDATE chats SET age_min = NULL, liq_min = NULL, buy_score = NULL WHERE chat_id = ?").bind(chat_id).execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn set_chat_preset(&self, chat_id: i64, preset: Preset) -> Result<()> {
@@ -505,8 +546,9 @@ impl Store {
     }
 
     /// Queues a second look at `due_at` for tokens vetted only once so far. Returns whether it was queued.
-    pub async fn requeue_once(&self, mint: &str, due_at: i64) -> Result<bool> {
-        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes = 0")
+    /// Queues another look at `due_at`, at most 6 times per token.
+    pub async fn requeue_at(&self, mint: &str, due_at: i64) -> Result<bool> {
+        let r = sqlx::query("UPDATE tokens SET status = 'pending', due_at = ?, passes = passes + 1 WHERE mint = ? AND passes < 6")
             .bind(due_at)
             .bind(mint)
             .execute(&self.pool)
@@ -530,7 +572,7 @@ impl Store {
     }
 
     pub async fn active_chats(&self) -> Result<Vec<ChatPrefs>> {
-        let rows = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun FROM chats WHERE active = 1")
+        let rows = sqlx::query("SELECT chat_id, preset, min_action, active, block_pumpfun, age_min, liq_min, buy_score FROM chats WHERE active = 1")
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.iter().map(Self::chat_from_row).collect())
@@ -577,8 +619,10 @@ mod tests {
         assert_eq!(due[0].pool_address.as_deref(), Some("P"));
         assert_eq!(due[0].source, "manual");
         s.mark_vetted("M").await.unwrap();
-        assert!(s.requeue_once("M", now() - 1).await.unwrap());
-        assert!(!s.requeue_once("M", now() - 1).await.unwrap(), "only one second pass");
+        for _ in 0..6 {
+            assert!(s.requeue_at("M", now() - 1).await.unwrap());
+        }
+        assert!(!s.requeue_at("M", now() - 1).await.unwrap(), "looks are capped");
         assert!(s.requeue_followup("M", now() - 1, 1).await.unwrap());
         assert!(!s.requeue_followup("M", now() - 1, 1).await.unwrap(), "follow-ups are capped");
         s.mark_error("M", "boom", -10, 2).await.unwrap();

@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::Result;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
-use vett_core::engine::{Action, Engine, Preset, Rules, Stage, VetOpts, Vetting, judge};
+use vett_core::engine::{Action, Engine, Rules, Stage, VetOpts, Vetting, judge};
 use vett_core::coingecko::types::num;
 use vett_core::facts::links;
 
@@ -190,7 +190,7 @@ impl Scout {
             source,
             pool_address: ev.pool.clone(),
             pool_created: Some(ev.timestamp),
-            due_at: ev.timestamp + self.cfg.rules.min_age_minutes as i64 * 60,
+            due_at: ev.timestamp + self.first_look_age().await as i64 * 60,
         };
         match self.store.upsert_token(&t).await {
             Ok(true) => tracing::info!(mint = %ev.token, symbol = ?ev.symbol, %source, "queued"),
@@ -224,7 +224,7 @@ impl Scout {
             params.pool_created_hour_min = Some(rules.min_age_minutes as f64 / 60.0);
         }
         let r = self.engine.cg.pools_megafilter(&params).await?;
-        let min_age = self.cfg.rules.min_age_minutes as i64 * 60;
+        let min_age = self.first_look_age().await as i64 * 60;
         let mut queued = 0;
         for p in &r.body.data {
             let Some(mint) = p.rel_address("base_token") else { continue };
@@ -247,6 +247,15 @@ impl Scout {
         Ok(())
     }
 
+    /// The youngest age (minutes) anyone wants a token vetted at: the scout's own preset, or
+    /// a subscriber's faster rules.
+    async fn first_look_age(&self) -> u32 {
+        match &self.notifier {
+            Some(n) => n.look_ages(self.cfg.rules.min_age_minutes).await.first().copied().unwrap_or(self.cfg.rules.min_age_minutes),
+            None => self.cfg.rules.min_age_minutes,
+        }
+    }
+
     async fn work(&self) {
         let due = match self.store.due_tokens(self.cfg.concurrency as i64 * 2).await {
             Ok(d) => d,
@@ -256,29 +265,43 @@ impl Scout {
             .for_each_concurrent(self.cfg.concurrency, |t| async move {
                 // Screen with the loosest preset when chats may use any preset, so each chat's
                 // verdict can be judged from the same evidence without extra API calls.
-                let screen = if self.notifier.is_some() { Rules::preset(Preset::Degen) } else { self.cfg.rules.clone() };
+                let screen = match &self.notifier {
+                    Some(n) => n.screen_rules().await,
+                    None => self.cfg.rules.clone(),
+                };
                 let res = self.engine.gather(&t.mint, t.pool_address.as_deref(), &screen, VetOpts { early_exit: true }).await;
                 match res {
                     Ok((ev, stage)) => {
                         let v = judge(&ev, stage, &self.cfg.rules);
-                        if let Err(e) = self.store.insert_verdict(&v).await {
-                            tracing::warn!(error = %e, "insert verdict");
+                        // The track record holds the scout's own call, made once the token is as old
+                        // as its preset asks. Earlier looks only serve faster subscribers.
+                        let age = v.facts.value::<i64>("pool.age_minutes");
+                        let base_age = self.cfg.rules.min_age_minutes as i64;
+                        if age.is_none_or(|a| a >= base_age) {
+                            if let Err(e) = self.store.insert_verdict(&v).await {
+                                tracing::warn!(error = %e, "insert verdict");
+                            }
+                            print_alert(&v, &t.source);
                         }
                         let _ = self.store.mark_vetted(&t.mint).await;
-                        print_alert(&v, &t.source);
                         if let Some(n) = &self.notifier {
                             let open = n.notify(&ev, stage).await;
-                            // Stricter subscribers wait for an older token: take one more look then,
-                            // unless the token already failed a hard check.
-                            let wait = n.max_min_age().await as i64 * 60;
+                            // The next age someone wants a look at, unless the token already failed
+                            // the loosest screen outright.
                             let created = self.store.pool_created(&t.mint).await.ok().flatten();
-                            if stage == Stage::Full
-                                && let Some(created) = created
-                                && created + wait > now()
-                                && v.decision.row != 1
-                                && let Ok(true) = self.store.requeue_once(&t.mint, created + wait).await
+                            let next = match (age, created) {
+                                (Some(a), Some(c)) if stage == Stage::Full => n
+                                    .look_ages(self.cfg.rules.min_age_minutes)
+                                    .await
+                                    .into_iter()
+                                    .find(|&x| x as i64 > a)
+                                    .map(|x| c + x as i64 * 60),
+                                _ => None,
+                            };
+                            if let Some(due) = next
+                                && let Ok(true) = self.store.requeue_at(&t.mint, due).await
                             {
-                                tracing::info!(mint = %t.mint, in_min = (created + wait - now()) / 60, "second look queued");
+                                tracing::info!(mint = %t.mint, in_min = (due - now()) / 60, "next look queued");
                             } else if open
                                 && let Ok(true) = self.store.requeue_followup(&t.mint, now() + FOLLOWUP_SECS, MAX_FOLLOWUPS).await
                             {
