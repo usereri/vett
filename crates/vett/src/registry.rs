@@ -96,11 +96,20 @@ impl Registry {
     /// `VETT_AGENT_KEYPAIR` (default ~/.config/solana/id.json), `VETT_REGISTRY_PROGRAM_ID`,
     /// `SOLANA_DEVNET_RPC_URL`.
     pub fn from_env() -> Result<Self> {
-        let path = std::env::var("VETT_AGENT_KEYPAIR").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            format!("{home}/.config/solana/id.json")
-        });
-        let agent = read_keypair_file(&path).map_err(|e| anyhow!("reading agent keypair {path}: {e}"))?;
+        // On a host without files (Fly.io secrets), the keypair JSON itself: `[12,34,...]`.
+        let agent = match std::env::var("VETT_AGENT_KEYPAIR_JSON") {
+            Ok(json) => {
+                let bytes: Vec<u8> = serde_json::from_str(json.trim()).context("VETT_AGENT_KEYPAIR_JSON is not a keypair byte array")?;
+                Keypair::try_from(bytes.as_slice()).map_err(|e| anyhow!("VETT_AGENT_KEYPAIR_JSON: {e}"))?
+            }
+            Err(_) => {
+                let path = std::env::var("VETT_AGENT_KEYPAIR").unwrap_or_else(|_| {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    format!("{home}/.config/solana/id.json")
+                });
+                read_keypair_file(&path).map_err(|e| anyhow!("reading agent keypair {path}: {e}"))?
+            }
+        };
         let program_id = Pubkey::from_str(&std::env::var("VETT_REGISTRY_PROGRAM_ID").unwrap_or_else(|_| DEFAULT_PROGRAM_ID.into()))?;
         let url = std::env::var("SOLANA_DEVNET_RPC_URL").unwrap_or_else(|_| "https://api.devnet.solana.com".into());
         Ok(Self { program_id, agent, rpc: SolanaRpc::new(vec![url]), cluster: "devnet" })

@@ -1,19 +1,128 @@
 # Vett
 
-**Autonomous new-pool scout & real-time token due diligence powered by CoinGecko.**
+**Scouts every new Solana pool, vets the token in seconds, and keeps an honest, onchain track record. Powered by CoinGecko.**
 
-## Autopilot (opt-in, mainnet)
+- **Track record (live):** https://usereri.github.io/vett/
+- **Telegram bot:** [@vettSol_bot](https://t.me/vettSol_bot)
+- **Scout API and Blinks:** https://vett-scout.fly.dev
 
-`/autopilot` in a private chat with the bot creates your own **agent wallet**. Vett buys your BUY-ELIGIBLE alerts from it with small amounts:
+Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls every piece of evidence about each token, and returns a verdict (**BUY**, **WATCH** or **SKIP**) with a reason. Every number links back to its source. Each verdict is hashed and committed to a Solana program *before* its outcome is known, then tracked at +1 h, +6 h and +24 h, so the track record can't be edited after the fact.
 
-- **You set the cap.** The wallet only holds what you deposit. Per-trade size (0.005–0.02 SOL), a rolling 24 h spend cap (0.02–0.1 SOL) and a maximum number of open positions are enforced before every buy. Autopilot is off until you turn it on.
-- **Price guard on every buy.** Jupiter's quote must be within 8% of CoinGecko's onchain price, and price impact under 5%, or the buy is skipped with the reason.
-- **Your keys, encrypted.** Each agent key is sealed with AES-256-GCM under `VETT_MASTER_KEY` and bound to your chat; it is never stored or logged in plaintext.
-- **Automatic exits.** Every 20 s, Vett checks each open position's pool and sells on liquidity pulled (down 50% from entry), stop-loss, take-profit or max hold time: profile *tight* (−20% / +30% / 2 h), *normal* (−30% / +60% / 4 h) or *loose* (−50% / +150% / 12 h). A BUY alert that fails its 30/60-minute follow-up is sold too. `/status` shows the P&L.
-- **Out anytime.** `/sell <ticker | all>` sells a position back to SOL (and reclaims the token account's rent); `/withdraw <address> [amount]` sends SOL back after a confirmation button.
+## What it does
 
-## Blinks: share a guarded buy
+| | |
+|---|---|
+| **Scout** | Listens to CoinGecko's new-token WebSocket and polls the pools megafilter. Each token gets a cheap two-call screen; only survivors get the deep check. |
+| **Vetting engine** | About 20 checks: mint and freeze authority, Token-2022 extensions, liquidity and LP removals, top-10 and developer holdings, honeypot pattern, wash trading, bot "dust" buys, early-holder cash-outs, holder wallet intelligence, and AI judgments of the token's description (scam wording, impersonation). Presets: Degen, Balanced, Strict. |
+| **Wallet intelligence** | Profiles each token's largest holders with CoinGecko wallet PnL: fresh wallets holding the supply, look-alike wallet clusters (bundles or sniper farms), and wallets Vett has seen profit before earlier rugs. |
+| **Track record** | A public page with outcomes per call, rugs avoided, every call paginated and filterable, and a **Signals** tab that measures which checks actually predict rugs. The check weights were retuned from it. |
+| **Onchain proof** | Verdict batches are committed as Merkle roots to the `vett_registry` Anchor program on devnet. `vett verify <id>` proves any stored verdict against the chain. |
+| **Telegram bot** | BUY and WATCH alerts per chat and preset, `/vett <mint>` reports, 30 and 60-minute follow-ups that reply "no longer eligible" when a token turns. |
+| **Autopilot** | Opt-in agent wallet per user that buys BUY alerts through Jupiter, behind a price guard, with automatic exits. **Paper mode** trades on real quotes without signing anything. |
+| **Blinks** | Every verdict as a Solana Action with guarded buy buttons. |
 
-`vett serve` exposes every verdict as a [Solana Action](https://solana.com/docs/advanced/actions): `GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons. They are disabled, with the reason, unless Vett rates the token BUY-ELIGIBLE. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. Set `VETT_PUBLIC_URL` to a public HTTPS address and every alert links its Blink.
+## How it uses CoinGecko
 
-> ⚠️ **Disclaimer.** Autopilot trades real money on brand-new tokens, most of which go to zero. Vett's checks reduce risk; they don't remove it. Deposit only what you can afford to lose. This is hackathon software, not financial advice.
+All onchain endpoints on the `solana` network (an Analyst plan key unlocks the starred ones):
+
+- **Discovery:** the new-token WebSocket channel\*, `/onchain/pools/megafilter`\*, new pools and trending pools.
+- **Vetting:** token info (security flags, holder distribution, developer holding, socials, GT score), pool and multi-pool data, pool trades, liquidity add and remove events\*, top holders\*, top traders\*.
+- **Wallets:** `/onchain/wallets/{address}/pnl`\* for each large holder's trading history.
+- **Outcomes:** batched `pools/multi` snapshots at +1 h, +6 h and +24 h, and 5-minute pool OHLCV to backfill gaps.
+- **Trading:** the latest pool trade price (or onchain simple price) is the reference for Autopilot's and Blinks' price guard against Jupiter quotes.
+
+Responses are cached with per-endpoint TTLs and calls are rate-limited. Every fact in a report carries the endpoint and fetch time it came from.
+
+## How it uses Solana
+
+- **RPC:** mint account inspection (authorities, Token-2022 extensions), largest token accounts and their owners, developer balance.
+- **`vett_registry` (Anchor, devnet):** program `8RCE1bZpvNC9jUa4aZra6c9SbjSuQxRac63SYvKYnpvz` stores a Merkle root per verdict batch. See [`anchor/README.md`](anchor/README.md).
+- **Jupiter:** quotes and swaps for Autopilot buys and exits, signed by per-user agent wallets (keys sealed with AES-256-GCM).
+- **Solana Actions (Blinks):** `GET/POST /api/actions/vett?mint=…` plus `/actions.json`.
+
+## Quickstart
+
+Requirements: **Rust 1.89+** (`rustup update stable`). That's all for the scout and bot; the Anchor program has its own README.
+
+```bash
+git clone https://github.com/usereri/vett.git && cd vett
+cp .env.example .env          # then fill in COINGECKO_API_KEY (see below)
+cargo build --release
+
+# Vet one token: every check, the score, the decision and each fact's source.
+./target/release/vett check <MINT_ADDRESS>
+
+# Run the scout. With VETT_HTTP_ADDR set it also serves the track-record page.
+VETT_HTTP_ADDR=127.0.0.1:8787 ./target/release/vett scout
+# → open http://127.0.0.1:8787/
+```
+
+The database (`data/vett.db`) and its migrations are created on first run.
+
+**API keys** (all optional except CoinGecko; `.env.example` documents every setting):
+
+| Variable | Needed for |
+|---|---|
+| `COINGECKO_API_KEY`, `COINGECKO_PLAN=pro` | Everything. The scout's intake, holders, traders, liquidity events and wallet PnL need an **Analyst** plan. `vett check` also runs on `COINGECKO_PLAN=demo` or `public` with fewer checks. |
+| `SOLANA_RPC_URLS` | Mint inspection. Public RPCs work; a keyed one (Helius etc.) is more reliable. |
+| `TELEGRAM_BOT_TOKEN` | The bot. Without it, alerts print to the terminal. |
+| `OPENROUTER_API_KEY` | AI judgments of token descriptions. Without it, those checks are skipped. |
+| `VETT_AGENT_KEYPAIR` or `VETT_AGENT_KEYPAIR_JSON` | Committing verdicts to the devnet registry. `VETT_REGISTRY_COMMIT=0` turns it off. |
+| `VETT_MASTER_KEY` | Autopilot (`vett autopilot keygen` prints one). Unset = Autopilot off. |
+
+**Other commands**
+
+```bash
+vett serve                    # only the page, its API and Blinks
+vett backfill                 # fill missed outcomes from price candles
+vett registry status          # the onchain registry and latest batch
+vett verify <verdict_id>      # prove a verdict against its onchain root
+vett autopilot keygen         # new VETT_MASTER_KEY
+cargo test                    # unit tests
+```
+
+## Telegram commands
+
+`/start` subscribe and pick a preset · `/rules` show or change rules · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` agent wallet (private chat) · `/sell <ticker | all>` · `/withdraw <address> [amount]` · `/stop` pause · `/forget` delete this chat's data.
+
+## Autopilot (opt-in)
+
+`/autopilot` in a private chat creates your own **agent wallet**. Vett buys your BUY alerts from it, in small amounts:
+
+- **Paper or live.** Paper mode uses real Jupiter quotes and a virtual 1 SOL balance, and signs nothing. Live mode trades from the agent wallet on mainnet.
+- **Your limits.** Per-trade size, maximum open positions, and in live mode a rolling 24 h spend cap, all checked before every buy.
+- **Price guard.** Jupiter's quote must be close to the pool's latest trade price, with price impact under a limit (Degen 12% and 8%, Balanced 8% and 5%, Strict 5% and 3%). A blocked buy is re-quoted once after 15 s, and recorded either way.
+- **Automatic exits, every 20 s.** Profiles *tight*, *normal* and *loose* combine a stop-loss, profit trims at set gains, a breakeven stop after the first trim, a trailing stop and a maximum hold. Liquidity down 50% from entry, or a failed 30/60-minute follow-up, sells everything.
+- **Keys.** Each agent key is sealed with AES-256-GCM under `VETT_MASTER_KEY`, bound to your chat, and never stored or logged in plaintext. `/sell` and `/withdraw` get you out at any time.
+
+## Blinks
+
+`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett rates the token BUY. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
+
+## Deploy
+
+**Scout on Fly.io** (`fly.toml`, `Dockerfile`): one always-on machine, SQLite on a volume.
+
+```bash
+fly launch --no-deploy --copy-config        # keep fly.toml; change `app` if the name is taken
+fly volumes create vett_data --size 1
+fly secrets set COINGECKO_API_KEY=… TELEGRAM_BOT_TOKEN=… OPENROUTER_API_KEY=… \
+  SOLANA_RPC_URLS=… VETT_MASTER_KEY=… VETT_AGENT_KEYPAIR_JSON="$(cat ~/.config/solana/id.json)"
+fly deploy
+```
+
+- To keep an existing track record, copy your database onto the volume once: `fly ssh sftp shell`, then `put data/vett.db /data/vett.db`, then `fly machine restart`.
+- Run only one scout per Telegram bot token. Two scouts polling the same bot conflict, so stop the local one.
+- `.github/workflows/fly.yml` redeploys on every push to `main` once the repository secret `FLY_API_TOKEN` is set (`fly tokens create deploy`).
+
+**Track-record page on GitHub Pages** (`.github/workflows/pages.yml`): publishes `crates/vett/web/report.html`, pointed at the scout's API. In the repository settings, set **Pages → Source: GitHub Actions**. If the scout runs elsewhere, set the repository variable `VETT_API_URL`. The API sends `Access-Control-Allow-Origin: *` for this.
+
+## Layout
+
+```
+crates/vett-core   library: CoinGecko client, Solana RPC, vetting engine, checks, Merkle proofs
+crates/vett        binary: scout, Telegram bot, Autopilot, outcomes, web page and API, Blinks
+anchor/            vett_registry program and its tests
+```
+
+> ⚠️ **Disclaimer.** Most brand-new tokens go to zero. Vett's checks reduce risk; they don't remove it. Autopilot in live mode trades real money: deposit only what you can afford to lose. Hackathon software, not financial advice.

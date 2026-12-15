@@ -1,0 +1,11 @@
+target
+data
+*.db
+*.db-*
+.env
+.env.*
+!.env.example
+anchor/target
+anchor/node_modules
+.git
+.github

@@ -1,0 +1,50 @@
+# Publishes the track-record page to GitHub Pages. The page is static; it reads live data
+# from the scout's API (set the repository variable VETT_API_URL, default the Fly.io app).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/vett/web/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VETT_API_URL: ${{ vars.VETT_API_URL || 'https://vett-scout.fly.dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Build site
+        run: |
+          mkdir -p _site
+          sed "s#<meta name=\"vett-api\" content=\"\">#<meta name=\"vett-api\" content=\"${VETT_API_URL}\">#" \
+            crates/vett/web/report.html > _site/index.html
+          grep -q "content=\"${VETT_API_URL}\"" _site/index.html
+          cp assets/bot/avatar.png _site/icon.png 2>/dev/null || true
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

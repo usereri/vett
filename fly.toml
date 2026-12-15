@@ -1,0 +1,36 @@
+# Fly.io: one always-on machine running `vett scout`, with the SQLite database on a volume.
+# First deploy: see "Deploy" in README.md (create the volume and set secrets first).
+app = "vett-scout"
+primary_region = "fra"
+
+[build]
+
+[env]
+  VETT_DB = "/data/vett.db"
+  VETT_HTTP_ADDR = "0.0.0.0:8080"
+  VETT_PUBLIC_URL = "https://vett-scout.fly.dev"
+  RUST_LOG = "vett=info,vett_core=warn"
+
+[[mounts]]
+  source = "vett_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The scout must keep running between page views: never stop the machine.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

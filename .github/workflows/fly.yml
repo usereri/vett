@@ -1,0 +1,31 @@
+# Deploys the scout to Fly.io on every push to main. Needs the repository secret
+# FLY_API_TOKEN (`fly tokens create deploy`); without it the job is skipped.
+name: Fly deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - anchor/**
+      - assets/**
+  workflow_dispatch:
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check token
+        id: token
+        run: echo "present=${{ env.FLY_API_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: steps.token.outputs.present == 'true'
+      - run: flyctl deploy --remote-only
+        if: steps.token.outputs.present == 'true'

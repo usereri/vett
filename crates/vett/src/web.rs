@@ -67,7 +67,8 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
 
 async fn report(State(store): State<Store>) -> impl IntoResponse {
     match build(&store).await {
-        Ok(v) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
+        // Public, read-only data: any origin may read it (the GitHub Pages copy of this page does).
+        Ok(v) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(v)).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }

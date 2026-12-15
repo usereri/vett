@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vett track record</title>
+<!-- API origin: empty when served by Vett itself; the GitHub Pages build fills it in. -->
+<meta name="vett-api" content="">
+<link rel="icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -560,7 +563,8 @@ function renderMethod() {
 
 async function load() {
   try {
-    const r = await fetch("/api/report", { cache: "no-store" });
+    const api = (document.querySelector('meta[name="vett-api"]')?.content || "").replace(/\/$/, "");
+    const r = await fetch(`${api}/api/report`, { cache: "no-store" });
     data = await r.json();
     if (data.error) throw new Error(data.error);
     document.getElementById("err").innerHTML = "";
