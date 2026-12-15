@@ -53,15 +53,18 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset) -> anyhow::Resu
     };
     let mut s = format!(
         "🤖 <b>Autopilot</b> · {}\n{mode}\n\n\
-         Buys your BUY-ELIGIBLE alerts ({} preset): <b>{} SOL</b> each, at most <b>{} SOL</b> per 24 h ({} used), up to <b>{}</b> open positions.\n\
+         Buys your BUY-ELIGIBLE alerts ({} preset): <b>{} SOL</b> each, {}, up to <b>{}</b> open positions.\n\
          Price guard ({} preset): Jupiter's quote within {:.0}% of the pool's latest trade price, price impact under {:.0}%, slippage {:.0}%. \
          A gap block is re-quoted once after 15 s.\n\
          Exits (<b>{}</b>), checked every 20 s: {}. Any time liquidity drops {:.0}% from entry: sell everything.\n\n",
         if w.enabled { "<b>ON</b>" } else { "OFF" },
         preset_label(preset),
         sol(w.trade_lamports),
-        sol(w.daily_cap_lamports),
-        sol(spent),
+        if w.paper {
+            "no daily cap in paper mode".to_string()
+        } else {
+            format!("at most <b>{} SOL</b> per 24 h ({} used)", sol(w.daily_cap_lamports), sol(spent))
+        },
         w.max_positions,
         preset_label(preset),
         g.max_deviation * 100.0,

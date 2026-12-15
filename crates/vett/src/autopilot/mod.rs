@@ -341,8 +341,10 @@ impl Autopilot {
             return Ok(Some(format!("{open} open positions, your limit is {}", w.max_positions)));
         }
         let amount = w.trade_lamports;
-        let spent = self.spent_24h(w.chat_id, w.paper).await?;
-        if spent + amount > w.daily_cap_lamports {
+        // The daily cap protects real money; in paper mode it would only discard data. The
+        // virtual balance and the open-position limit still apply.
+        let spent = if w.paper { 0 } else { self.spent_24h(w.chat_id, w.paper).await? };
+        if !w.paper && spent + amount > w.daily_cap_lamports {
             return Ok(Some(format!("daily cap: {} of {} SOL used in the last 24 h", sol(spent), sol(w.daily_cap_lamports))));
         }
         if w.paper {
