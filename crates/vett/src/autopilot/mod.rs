@@ -222,7 +222,7 @@ impl Autopilot {
         }
         let kp = Keypair::new();
         let sealed = self.master.seal(chat_id, &kp)?;
-        sqlx::query("INSERT OR IGNORE INTO agent_wallets (chat_id, pubkey, secret_enc, created_at) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT OR IGNORE INTO agent_wallets (chat_id, pubkey, secret_enc, created_at, mode) VALUES (?, ?, ?, ?, 'paper')")
             .bind(chat_id)
             .bind(kp.pubkey().to_string())
             .bind(sealed)
@@ -372,7 +372,7 @@ impl Autopilot {
     pub async fn buy(&self, chat_id: i64, v: &Vetting) -> Result<BuyOutcome> {
         let Some(w) = self.wallet(chat_id).await? else { return Ok(BuyOutcome::Skipped("no agent wallet".into())) };
         if v.decision.action != vett_core::engine::Action::Buy {
-            return Ok(BuyOutcome::Skipped(format!("Vett rates it {}, not BUY-ELIGIBLE", v.decision.action.as_str())));
+            return Ok(BuyOutcome::Skipped(format!("Vett rates it {}, not CLEARED", v.decision.action.label())));
         }
         // Cheap checks first, without the lock, so a blocked buy costs no quotes.
         if let Some(r) = self.cannot_buy(&w, &v.mint).await? {

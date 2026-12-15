@@ -354,9 +354,9 @@ impl Scout {
 
 fn print_alert(v: &Vetting, source: &str) {
     let tag = match v.decision.action {
-        Action::Buy => "BUY  ",
-        Action::Watch => "WATCH",
-        Action::Skip => "skip ",
+        Action::Buy => "CLEARED ",
+        Action::Watch => "MONITOR ",
+        Action::Skip => "rejected",
     };
     let liq = v.facts.value::<Option<f64>>("pool.reserve_usd").flatten().map(|r| format!("${:.0}k", r / 1000.0)).unwrap_or("?".into());
     let top10 = v.facts.value::<f64>("holders.top10_pct").map(|p| format!("{p:.0}%")).unwrap_or("?".into());

@@ -11,7 +11,7 @@ Scouts every new Solana pool and vets tokens against your rules. Risks dropped w
 🔎 Vett screens every new Solana pool the moment it appears and tells you which tokens are worth a look.
 
 • Checks liquidity, holder concentration, dev wallet, mint/freeze authority, Token-2022 extensions and honeypot patterns
-• Pick a preset (Degen, Balanced, Strict) and get buy or watch alerts
+• Pick a preset (Degen, Balanced, Strict) and get Cleared or Monitor alerts
 • /vett any mint or ticker for an on-demand report
 • Every number links to its source, and verdicts are committed onchain
 

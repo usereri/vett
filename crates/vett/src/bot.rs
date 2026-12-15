@@ -32,7 +32,7 @@ pub enum Command {
     Vett(String),
     #[command(description = "scout stats and onchain track record")]
     Status,
-    #[command(description = "agent wallet that buys your BUY alerts (private chat)")]
+    #[command(description = "paper portfolio that follows your Cleared calls (private chat)")]
     Autopilot,
     #[command(description = "sell an Autopilot position: /sell <ticker, mint or all>")]
     Sell(String),
@@ -426,7 +426,7 @@ fn custom_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
             .iter()
             .map(|&l| InlineKeyboardButton::callback(mark(p.liq_min == Some(l), format!("${}", short_usd(l))), format!("ov:liq:{l}")))
             .collect(),
-        vec![InlineKeyboardButton::callback(mark(p.buy_score.is_none(), format!("BUY score: preset ({})", preset.min_buy_score)), "ov:score:0")],
+        vec![InlineKeyboardButton::callback(mark(p.buy_score.is_none(), format!("Cleared at score: preset ({})", preset.min_buy_score)), "ov:score:0")],
         SCORE_CHOICES
             .iter()
             .map(|&s| InlineKeyboardButton::callback(mark(p.buy_score == Some(s), format!("≥ {s}")), format!("ov:score:{s}")))
@@ -527,9 +527,9 @@ async fn vett_mint(bot: &Bot, chat: ChatId, mint: &str, ctx: &BotCtx) -> Respons
 /// The verdict card: decision, key numbers, the checks that matter, links.
 pub async fn send_card(bot: &Bot, chat: ChatId, v: &Vetting, is_alert: bool) -> ResponseResult<Message> {
     let (icon, action) = match v.decision.action {
-        Action::Buy => ("🟢", "BUY-ELIGIBLE"),
-        Action::Watch => ("🟡", "WATCH"),
-        Action::Skip => ("🔴", "SKIP"),
+        Action::Buy => ("🟢", Action::Buy.label()),
+        Action::Watch => ("🟡", Action::Watch.label()),
+        Action::Skip => ("🔴", Action::Skip.label()),
     };
     let f = &v.facts;
     let liq = f.value::<Option<f64>>("pool.reserve_usd").flatten().map(|r| format!("${}", short_usd(r))).unwrap_or("?".into());
@@ -590,7 +590,7 @@ async fn status_text(ctx: &BotCtx, chat: ChatId) -> String {
     let mut s = String::from("<b>Vett status</b>\n");
     if let Ok(c) = ctx.store.counts_since(now() - 86_400).await {
         s.push_str(&format!(
-            "Last 24h: {} tokens seen · {} buy · {} watch · {} skip · {} queued\n",
+            "Last 24h: {} tokens seen · {} cleared · {} monitor · {} rejected · {} queued\n",
             c.seen, c.buy, c.watch, c.skip, c.pending
         ));
     }
@@ -678,9 +678,9 @@ fn flag_comparison(rows: &[AlertReport]) -> String {
 
 fn report_card_text(rows: &[AlertReport]) -> String {
     if rows.is_empty() {
-        return "<b>Your buy alerts, last 7 days</b>: none yet.".into();
+        return "<b>Your Cleared calls, last 7 days</b>: none yet.".into();
     }
-    let mut s = format!("<b>Your buy alerts, last 7 days</b>: {}\n", rows.len());
+    let mut s = format!("<b>Your Cleared calls, last 7 days</b>: {}\n", rows.len());
     for h in ["1h", "6h", "24h"] {
         let mut changes: Vec<f64> = Vec::new();
         let mut pulled = 0;
@@ -727,9 +727,9 @@ fn report_card_text(rows: &[AlertReport]) -> String {
     s
 }
 
-const PRESET_HELP: &str = "• <b>Degen</b>: tokens 1 h to 3 days old, liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, buy at score 80\n\
-• <b>Balanced</b>: tokens 6 h to 7 days old, liquidity ≥ $50k, top-10 ≤ 25%, dev ≤ 2%, buy at 85\n\
-• <b>Strict</b>: tokens 3 to 30 days old that survived their launch, liquidity ≥ $150k, top-10 ≤ 20%, dev ≤ 1%, buy at 90\n\
+const PRESET_HELP: &str = "• <b>Degen</b>: tokens 1 h to 3 days old, liquidity ≥ $25k, top-10 ≤ 30%, dev ≤ 3%, cleared at score 80\n\
+• <b>Balanced</b>: tokens 6 h to 7 days old, liquidity ≥ $50k, top-10 ≤ 25%, dev ≤ 2%, cleared at 85\n\
+• <b>Strict</b>: tokens 3 to 30 days old that survived their launch, liquidity ≥ $150k, top-10 ≤ 20%, dev ≤ 1%, cleared at 90\n\
 All presets drop live mint/freeze authority, risky Token-2022 extensions and honeypot patterns. You can also hide pump\u{200B}.fun launches.";
 
 fn rules_text(p: &ChatPrefs) -> String {
@@ -744,7 +744,7 @@ fn rules_text(p: &ChatPrefs) -> String {
          • token {} to {} old\n\
          • GeckoTerminal trust score ≥ {:.0} ({})\n\
          • pump\u{200B}.fun launches: {}\n\
-         • buy-eligible at score ≥ {}",
+         • cleared at score ≥ {}",
         preset_name(p.preset),
         if p.customized() { ", customized" } else { "" },
         level_name(&p.min_action),
@@ -772,8 +772,8 @@ fn rules_keyboard(p: &ChatPrefs) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback(mark(p.preset == Preset::Strict, "Strict"), "preset:strict"),
         ],
         vec![
-            InlineKeyboardButton::callback(mark(p.min_action == "buy", "Buy alerts only"), "level:buy"),
-            InlineKeyboardButton::callback(mark(p.min_action == "watch", "Buy + watch"), "level:watch"),
+            InlineKeyboardButton::callback(mark(p.min_action == "buy", "Cleared only"), "level:buy"),
+            InlineKeyboardButton::callback(mark(p.min_action == "watch", "Cleared + monitor"), "level:watch"),
         ],
         vec![
             InlineKeyboardButton::callback(mark(!p.block_pumpfun, "Show pump.fun"), "pumpfun:show"),
@@ -792,7 +792,7 @@ fn preset_name(p: Preset) -> &'static str {
 }
 
 fn level_name(l: &str) -> &'static str {
-    if l == "watch" { "buy + watch" } else { "buy-only" }
+    if l == "watch" { "cleared + monitor" } else { "cleared-only" }
 }
 
 fn short_usd(v: f64) -> String {

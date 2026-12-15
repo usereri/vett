@@ -1,7 +1,7 @@
 //! Solana Actions (Blinks): a shareable verdict card with **guarded buy** buttons.
 //!
 //! - `GET /api/actions/vett?mint=` vets the token (Balanced rules) and returns the card. Buttons
-//!   are live only for BUY-ELIGIBLE tokens; otherwise the card is disabled with the reason.
+//!   are live only for tokens Vett has CLEARED; otherwise the card is disabled with the reason.
 //! - `POST /api/actions/vett?mint=&amount=` re-checks the verdict, gets a Jupiter quote, runs the
 //!   price guard, and only then returns an unsigned swap for the viewer's wallet to sign.
 //! - `GET /actions.json` maps the paths for Blink clients; `GET /icon.png` is the card icon.
@@ -155,11 +155,7 @@ async fn get_action(State(ctx): State<Arc<BlinkCtx>>, headers: HeaderMap, Query(
 /// The card JSON (ActionGetResponse).
 fn card(v: &Vetting, base: &str, guard: &GuardLimits) -> Value {
     let sym = v.symbol.as_deref().unwrap_or("?");
-    let action = match v.decision.action {
-        Action::Buy => "BUY-ELIGIBLE",
-        Action::Watch => "WATCH",
-        Action::Skip => "SKIP",
-    };
+    let action = v.decision.action.label();
     let f = &v.facts;
     let liq = f.value::<Option<f64>>("pool.reserve_usd").flatten().map(|r| format!("liquidity ${r:.0}")).unwrap_or_default();
     let top10 = f.value::<f64>("holders.top10_pct").map(|p| format!("top-10 {p:.0}%")).unwrap_or_default();
@@ -197,7 +193,7 @@ fn card(v: &Vetting, base: &str, guard: &GuardLimits) -> Value {
     });
     if v.decision.action != Action::Buy {
         out["disabled"] = json!(true);
-        let why = v.decision.reasons.first().cloned().unwrap_or_else(|| "Not buy-eligible".into());
+        let why = v.decision.reasons.first().cloned().unwrap_or_else(|| "Not cleared by Vett".into());
         out["error"] = json!({ "message": format!("Vett says {action}: {why}") });
     }
     out
@@ -220,7 +216,7 @@ async fn post_action(State(ctx): State<Arc<BlinkCtx>>, Query(p): Query<Params>, 
     let v = ctx.vet(&mint).await?;
     if v.decision.action != Action::Buy {
         let why = v.decision.reasons.first().cloned().unwrap_or_default();
-        return Err(ApiError(StatusCode::FORBIDDEN, format!("Vett no longer rates this token buy-eligible: {why}")));
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("Vett no longer clears this token: {why}")));
     }
     let decimals = v.facts.value::<u8>("mint.decimals").ok_or_else(|| ApiError(StatusCode::BAD_GATEWAY, "Token decimals unknown".into()))?;
     let lamports = (amount * LAMPORTS_PER_SOL as f64).round() as u64;
@@ -239,7 +235,7 @@ async fn post_action(State(ctx): State<Arc<BlinkCtx>>, Query(p): Query<Params>, 
         "type": "transaction",
         "transaction": swap.swap_transaction,
         "message": format!(
-            "Guarded buy of {} for {} SOL: quote {:+.1}% vs CoinGecko, price impact {:.1}%. Vett verdict: BUY-ELIGIBLE, score {}.",
+            "Guarded buy of {} for {} SOL: quote {:+.1}% vs CoinGecko, price impact {:.1}%. Vett verdict: CLEARED, score {}.",
             v.symbol.as_deref().unwrap_or("?"),
             sol(lamports),
             guard.deviation * 100.0,

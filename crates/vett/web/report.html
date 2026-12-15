@@ -178,7 +178,7 @@
       <section>
         <header>
           <div>
-            <h2>Skipped, then rugged</h2>
+            <h2>Rejected, then rugged</h2>
             <p id="avoided-note"></p>
           </div>
         </header>
@@ -188,8 +188,8 @@
       <section>
         <header>
           <div>
-            <h2>Why Vett skipped</h2>
-            <p>First failed check per skipped token.</p>
+            <h2>Why Vett rejected</h2>
+            <p>First failed check per rejected token.</p>
           </div>
         </header>
         <div class="card bars" id="reasons"></div>
@@ -264,7 +264,7 @@
   <div class="view" id="v-autopilot">
     <div class="hero">
       <h1>Autopilot</h1>
-      <p>Trades the agent wallet made on BUY calls, after the price guard and with the chosen exit rules. Paper trades use real Jupiter quotes and sign nothing.</p>
+      <p>What acting on Cleared calls would have returned: paper trades on real Jupiter quotes, after the price guard and with the chosen exit rules. Nothing is signed.</p>
     </div>
     <section class="kpis" id="ap-kpis"></section>
     <section>
@@ -299,7 +299,7 @@ const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? "just now" :
 const when = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const LABEL = { lp_pulled: "LP pulled", crashed: "crashed", dead: "dead", alive: "alive", unknown: "–" };
 const BAD = new Set(["lp_pulled", "crashed", "dead"]);
-const ACT = { buy: "BUY", watch: "WATCH", skip: "SKIP" };
+const ACT = { buy: "CLEARED", watch: "MONITOR", skip: "REJECTED" };
 const tokenLink = (sym, pool) => pool ? `<a class="tok" href="${GT(pool)}" target="_blank" rel="noopener">${esc(sym || "?")}</a>` : `<span class="tok">${esc(sym || "?")}</span>`;
 const callChip = a => `<span class="chip ${a}">${ACT[a] || a}</span>`;
 
@@ -347,10 +347,10 @@ function renderOverview() {
   const by = a => h24.find(x => x.action === a) || { bad: 0, measured: 0 };
   const b = by("buy"), s = by("skip");
   const k = [
-    ["Tokens vetted", data.tokens.toLocaleString(), `${data.totals.buy || 0} BUY · ${data.totals.watch || 0} WATCH · ${data.totals.skip || 0} SKIP`],
-    ["BUYs gone bad · 24h", share(b.bad, b.measured), `${b.bad} of ${b.measured} measured`],
-    ["SKIPs gone bad · 24h", share(s.bad, s.measured), `${s.bad} of ${s.measured} measured`],
-    ["Rugs avoided", data.avoided.count.toLocaleString(), `of ${data.avoided.liquid_skips} skips with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
+    ["Tokens vetted", data.tokens.toLocaleString(), `${data.totals.buy || 0} cleared · ${data.totals.watch || 0} monitor · ${data.totals.skip || 0} rejected`],
+    ["Cleared, went bad · 24h", share(b.bad, b.measured), `${b.bad} of ${b.measured} measured`],
+    ["Rejected, went bad · 24h", share(s.bad, s.measured), `${s.bad} of ${s.measured} measured`],
+    ["Rugs avoided", data.avoided.count.toLocaleString(), `of ${data.avoided.liquid_skips} rejections with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
   ];
   document.getElementById("kpis").innerHTML = k.map(([l, v, sub]) =>
     `<div class="card kpi"><div class="eyebrow">${esc(l)}</div><div class="value num">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
@@ -371,7 +371,7 @@ function renderOverview() {
     }).join("") + "</tbody>";
 
   const a = data.avoided;
-  document.getElementById("avoided-note").textContent = `Liquid tokens (≥ ${usd(a.min_liquidity)}) Vett skipped that later rugged, crashed or died.`;
+  document.getElementById("avoided-note").textContent = `Liquid tokens (≥ ${usd(a.min_liquidity)}) Vett rejected that later rugged, crashed or died.`;
   document.getElementById("avoided").innerHTML = a.examples.length
     ? a.examples.slice(0, 5).map(e => `<li>
         <div class="line">${tokenLink(e.symbol, e.pool)}<span class="muted num" style="font-size:13px">${usd(e.liquidity)} liq at call</span>
@@ -553,9 +553,9 @@ function renderMethod() {
     <h3>When it's measured</h3>
     <p>Price and liquidity are read at <strong>+1 h, +6 h and +24 h</strong>, and the current state of recent pools every 10 minutes. A live reading counts only if it lands within a quarter of the horizon (15 min for +1 h). Gaps, for example while the scout was offline, are filled from 5-minute price candles; those judge price only, since candles carry no liquidity.</p>
     <h3>“Rugs avoided”</h3>
-    <p>Only skips of tokens that still had <strong>≥ ${usd(data.avoided.min_liquidity)}</strong> of liquidity at the call. Pools that were already empty aren't counted as wins.</p>
+    <p>Only rejections of tokens that still had <strong>≥ ${usd(data.avoided.min_liquidity)}</strong> of liquidity at the call. Pools that were already empty aren't counted as wins.</p>
     <h3>Rules versions</h3>
-    <p>Until Dec 15 the scout judged tokens from 15 minutes old with $8k of liquidity. Those calls are most of this page, and their BUYs mostly rugged within a day. Since Dec 15 the presets are conservative: Degen waits 1 hour and wants $25k, Balanced 6 hours and $50k, Strict 3 days and $150k.</p>
+    <p>Until Dec 15 the scout judged tokens from 15 minutes old with $8k of liquidity. Those calls are most of this page, and the tokens they cleared mostly rugged within a day. Since Dec 15 the presets are conservative: Degen waits 1 hour and wants $25k, Balanced 6 hours and $50k, Strict 3 days and $150k.</p>
     <h3>Tuned on this data</h3>
     <p>On Dec 15 the check weights were retuned from the Signals tab. <strong>Stronger:</strong> the dust-buy warning now starts at 30% of buys, where outcomes split (62% against 38% went bad), and costs 20 points instead of 10. An unclear impersonation reading costs 10 (flagged tokens: 1.16× the rug rate and −66% by 24 h). <strong>Weaker:</strong> a low GeckoTerminal trust score and missing project links cost nothing now, and thin liquidity costs 3, because flagged tokens did no worse. <strong>Kept:</strong> top-10 concentration (flagged tokens fell 48% by 24 h against 17%). Wash trading stays too: flagged tokens rarely rug, but they rarely rise either. Replayed over past Balanced verdicts, BUYs that went bad fell from 70% to 64%, and their 24 h median went from −17% to −4%. That replay is in-sample, so the Signals tab keeps measuring.</p>
     <h3>Proof</h3>

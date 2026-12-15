@@ -55,7 +55,7 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset, view: &str) -> 
     };
     let mut s = format!(
         "🤖 <b>Autopilot</b> · {}\n{mode}\n\n\
-         Buys your BUY-ELIGIBLE alerts ({} preset): <b>{} SOL</b> each, {}, up to <b>{}</b> open positions.\n\
+         Paper-trades your Cleared calls ({} preset): <b>{} SOL</b> each, {}, up to <b>{}</b> open positions.\n\
          Price guard ({} preset): Jupiter's quote within {:.0}% of the pool's latest trade price, price impact under {:.0}%, slippage {:.0}%. \
          A gap block is re-quoted once after 15 s.\n\
          Exits (<b>{}</b>), checked every 20 s: {}. Any time liquidity drops {:.0}% from entry: sell everything.\n\n",
@@ -90,7 +90,7 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset, view: &str) -> 
         }
     }
     if w.paper {
-        s.push_str("\nSwitch to Live to trade real SOL from the agent wallet. Paper results stay separate.");
+        s.push_str("\nPaper trading tests Vett's calls on real Jupiter quotes without risking money. Live mode (Settings › Mode) exists for advanced users; paper results stay separate.");
     } else {
         s.push_str(&format!(
             "\nTo fund it, send SOL to the address above; keep {} SOL extra for fees. \
@@ -128,7 +128,7 @@ pub async fn panel(ap: &Autopilot, chat_id: i64, preset: Preset, view: &str) -> 
         "mode" => {
             let mut r = vec![vec![
                 btn(mark(w.paper, "Paper (virtual)".into()), "ap:paper:1".into()),
-                btn(mark(!w.paper, "Live (real SOL)".into()), "ap:paper:0".into()),
+                btn(mark(!w.paper, "Live (advanced, real SOL)".into()), "ap:paper:0".into()),
             ]];
             if w.paper {
                 r.push(vec![btn(format!("Reset paper balance to {} SOL", sol(PAPER_START)), "ap:paperreset:0".into())]);

@@ -6,7 +6,7 @@
 - **Telegram bot:** [@vettSol_bot](https://t.me/vettSol_bot)
 - **Scout API and Blinks:** https://vett-scout.fly.dev
 
-Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls every piece of evidence about each token, and returns a verdict (**BUY**, **WATCH** or **SKIP**) with a reason. Every number links back to its source. Each verdict is hashed and committed to a Solana program *before* its outcome is known, then tracked at +1 h, +6 h and +24 h, so the track record can't be edited after the fact.
+Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls every piece of evidence about each token, and returns a verdict (**Cleared**, **Monitor** or **Rejected**) with a reason. It's a research call, not a trade instruction. Every number links back to its source. Each verdict is hashed and committed to a Solana program *before* its outcome is known, then tracked at +1 h, +6 h and +24 h, so the track record can't be edited after the fact.
 
 ## What it does
 
@@ -17,15 +17,15 @@ Most new Solana tokens are rugs. Vett watches CoinGecko's new-pool feeds, pulls 
 | **Wallet intelligence** | Profiles each token's largest holders with CoinGecko wallet PnL: fresh wallets holding the supply, look-alike wallet clusters (bundles or sniper farms), and wallets Vett has seen profit before earlier rugs. |
 | **Track record** | A public page with outcomes per call, rugs avoided, every call paginated and filterable, and a **Signals** tab that measures which checks actually predict rugs. The check weights were retuned from it. |
 | **Onchain proof** | Verdict batches are committed as Merkle roots to the `vett_registry` Anchor program on devnet. `vett verify <id>` proves any stored verdict against the chain. |
-| **Telegram bot** | BUY and WATCH alerts per chat and preset, `/vett <mint>` reports, 30 and 60-minute follow-ups that reply "no longer eligible" when a token turns. |
-| **Autopilot** | Opt-in agent wallet per user that buys BUY alerts through Jupiter, behind a price guard, with automatic exits. **Paper mode** trades on real quotes without signing anything. |
+| **Telegram bot** | Cleared and Monitor alerts per chat and preset, `/vett <mint>` reports, 30 and 60-minute follow-ups that reply "no longer eligible" when a token turns. |
+| **Paper portfolio** | Opt-in, per user: follows Cleared calls on real Jupiter quotes, behind a price guard, with automatic exits, and signs nothing. It measures what acting on Vett's research would have returned. |
 | **Blinks** | Every verdict as a Solana Action with guarded buy buttons. |
 
 ## Presets
 
 Most new pools are rugged within hours, so even the fastest preset waits, and Strict only considers tokens that have survived for days.
 
-| Preset | Token age | Liquidity | Top-10 holders | Developer | BUY at score |
+| Preset | Token age | Liquidity | Top-10 holders | Developer | Cleared at score |
 |---|---|---|---|---|---|
 | Degen | 1 h – 3 days | ≥ $25k | ≤ 30% | ≤ 3% | 80 |
 | Balanced (default) | 6 h – 7 days | ≥ $50k | ≤ 25% | ≤ 2% | 85 |
@@ -95,21 +95,26 @@ cargo test                    # unit tests
 
 ## Telegram commands
 
-`/start` subscribe and pick a preset · `/rules` show or change rules (⚙️ Customize overrides the preset's minimum token age, liquidity and BUY score, handy for trying Vett without waiting days) · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` agent wallet (private chat; ⚙️ Settings holds mode, paper reset, trade size, limits and exit profile) · `/sell <ticker | all>` · `/withdraw <address> [amount]` · `/stop` pause · `/forget` delete this chat's data.
+`/start` subscribe and pick a preset · `/rules` show or change rules (⚙️ Customize overrides the preset's minimum token age, liquidity and clearance score, handy for trying Vett without waiting days) · `/vett <mint or ticker>` report · `/status` stats, report card and P&L · `/autopilot` paper portfolio (private chat; ⚙️ Settings holds the paper reset, trade size, limits and exit profile) · `/sell <ticker | mint | all>` · `/stop` pause · `/forget` delete this chat's data.
 
-## Autopilot (opt-in)
+## Paper portfolio (`/autopilot`)
 
-`/autopilot` in a private chat creates your own **agent wallet**. Vett buys your BUY alerts from it, in small amounts:
+`/autopilot` in a private chat starts a **paper portfolio** that follows your Cleared calls, so you can see what acting on Vett's research would have returned without risking money:
 
-- **Paper or live.** Paper mode uses real Jupiter quotes and a virtual 1 SOL balance, and signs nothing. Live mode trades from the agent wallet on mainnet.
-- **Your limits.** Per-trade size, maximum open positions, and in live mode a rolling 24 h spend cap, all checked before every buy.
-- **Price guard.** Jupiter's quote must be close to the pool's latest trade price, with price impact under a limit (Degen 12% and 8%, Balanced 8% and 5%, Strict 5% and 3%). A blocked buy is re-quoted once after 15 s, and recorded either way.
-- **Automatic exits, every 20 s.** Profiles *tight*, *normal* and *loose* combine a stop-loss, profit trims at set gains, a breakeven stop after the first trim, a trailing stop and a maximum hold. Liquidity down 50% from entry, or a failed 30/60-minute follow-up, sells everything.
-- **Keys.** Each agent key is sealed with AES-256-GCM under `VETT_MASTER_KEY`, bound to your chat, and never stored or logged in plaintext. `/sell` and `/withdraw` get you out at any time.
+- **Real quotes, virtual balance.** Every entry and exit is priced with a live Jupiter quote against a virtual 1 SOL balance. Nothing is signed or sent. ⚙️ Settings › Mode resets the balance.
+- **Your limits.** Trade size and maximum open positions are checked before every entry.
+- **Price guard.** Jupiter's quote must be close to the pool's latest trade price, with price impact under a limit (Degen 12% and 8%, Balanced 8% and 5%, Strict 5% and 3%). A blocked entry is re-quoted once after 15 s, and recorded either way.
+- **Exits, checked every 20 s.** Profiles *tight*, *normal* and *loose* combine a stop-loss, profit trims, a breakeven stop after the first trim, a trailing stop and a maximum hold. A profit is only taken if a quote confirms it's real. Liquidity down 50% from entry, or a failed follow-up, closes the position.
+
+<details>
+<summary>Live mode (advanced)</summary>
+
+Settings › Mode › Live trades the same way from a per-user agent wallet on mainnet. Keys are sealed with AES-256-GCM under `VETT_MASTER_KEY` and bound to the chat; a rolling 24 h spend cap applies, and `/sell` and `/withdraw <address> [amount]` get funds out at any time. Most new tokens go to zero: use only what you can afford to lose.
+</details>
 
 ## Blinks
 
-`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett rates the token BUY. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
+`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett has cleared the token. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
 
 ## Deploy
 
@@ -137,4 +142,4 @@ crates/vett        binary: scout, Telegram bot, Autopilot, outcomes, web page an
 anchor/            vett_registry program and its tests
 ```
 
-> ⚠️ **Disclaimer.** Most brand-new tokens go to zero. Vett's checks reduce risk; they don't remove it. Autopilot in live mode trades real money: deposit only what you can afford to lose. Hackathon software, not financial advice.
+> ⚠️ **Disclaimer.** Most brand-new tokens go to zero. Vett's checks reduce risk; they don't remove it. The paper portfolio risks nothing; the advanced live mode trades real money. Hackathon software, not financial advice.

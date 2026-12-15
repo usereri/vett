@@ -122,7 +122,7 @@
     <div class="loop">
       <div class="step"><h3>Discover</h3><p>New pools from CoinGecko's new-token stream and the pools megafilter, screened server-side by liquidity, age and holder concentration.</p></div>
       <div class="step"><h3>Gather evidence</h3><p>Token security, pool trades, liquidity events, top holders and traders, holder wallet histories, and the mint account read onchain.</p></div>
-      <div class="step"><h3>Decide</h3><p>About 20 checks and an AI reading of the token's description become a score and a call: BUY, WATCH or SKIP, with the reasons.</p></div>
+      <div class="step"><h3>Decide</h3><p>About 20 checks and an AI reading of the token's description become a score and a call: <b>Cleared</b>, <b>Monitor</b> or <b>Rejected</b>, with the reasons.</p></div>
       <div class="step"><h3>Commit</h3><p>Verdicts are hashed into a Merkle tree; its root goes to the <code>vett_registry</code> program before anyone knows how the token does.</p></div>
       <div class="step"><h3>Measure</h3><p>Price and liquidity at +1 h, +6 h and +24 h: liquidity pulled, crashed, dead or alive. Gaps are filled from price candles.</p></div>
       <div class="step"><h3>Learn</h3><p>The Signals view measures which checks actually predict a rug or a price drop; the check weights are retuned from it.</p></div>
@@ -166,8 +166,8 @@
       <div class="card"><h3>Mint inspection</h3><p>RPC reads of the mint account: mint and freeze authority, risky Token-2022 extensions, the largest holders and their owners, the developer's real balance.</p></div>
       <div class="card"><h3>Verdict registry</h3><p>An Anchor program on devnet stores a Merkle root per batch of verdicts. Any single verdict can be proven against it with <code>vett verify</code>.</p>
         <a class="more" href="https://explorer.solana.com/address/8RCE1bZpvNC9jUa4aZra6c9SbjSuQxRac63SYvKYnpvz?cluster=devnet" target="_blank" rel="noopener">View the program →</a></div>
-      <div class="card"><h3>Autopilot</h3><p>Optional: a per-user agent wallet that acts on BUY calls through Jupiter, behind a price guard, with stop-loss and profit-taking exits. Paper mode, on real quotes, is the default way to try it.</p></div>
-      <div class="card"><h3>Blinks</h3><p>Every verdict as a Solana Action: a shareable card whose buy buttons stay disabled, with the reason, unless Vett rates the token BUY.</p></div>
+      <div class="card"><h3>Paper portfolio</h3><p>Optional: a per-user paper portfolio that follows Cleared calls on real Jupiter quotes, behind a price guard, with stop-loss and profit-taking exits. It measures what acting on Vett's research would have returned, without risking money.</p></div>
+      <div class="card"><h3>Blinks</h3><p>Every verdict as a Solana Action: a shareable card whose buy buttons stay disabled, with the reason, unless Vett has cleared the token.</p></div>
     </div>
   </section>
 
@@ -176,7 +176,7 @@
     <h2>Patience is the main filter</h2>
     <p class="sub">Most new pools are rugged within hours, so even the fastest preset waits. Strict only considers tokens that have survived for days.</p>
     <div class="table presets"><div class="scroll"><table>
-      <thead><tr><th>Preset</th><th>Token age</th><th>Liquidity</th><th>Top-10 holders</th><th>Developer</th><th>BUY at score</th></tr></thead>
+      <thead><tr><th>Preset</th><th>Token age</th><th>Liquidity</th><th>Top-10 holders</th><th>Developer</th><th>Cleared at score</th></tr></thead>
       <tbody>
         <tr><td>Degen</td><td>1 h – 3 days</td><td>≥ $25k</td><td>≤ 30%</td><td>≤ 3%</td><td>80</td></tr>
         <tr><td>Balanced</td><td>6 h – 7 days</td><td>≥ $50k</td><td>≤ 25%</td><td>≤ 2%</td><td>85</td></tr>

@@ -1,13 +1,9 @@
 //! Terminal rendering of a vetting result.
 
-use vett_core::engine::{Action, Status, Vetting};
+use vett_core::engine::{Status, Vetting};
 
 pub fn print_vetting(v: &Vetting) {
-    let action = match v.decision.action {
-        Action::Buy => "BUY-ELIGIBLE",
-        Action::Watch => "WATCH",
-        Action::Skip => "SKIP",
-    };
+    let action = v.decision.action.label();
     println!(
         "{} ({})  {}  score {}/100  [{:?} preset, {:?} stage, table row {}]",
         v.name.as_deref().unwrap_or("?"),

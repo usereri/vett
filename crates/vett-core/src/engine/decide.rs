@@ -35,6 +35,15 @@ impl Action {
             Action::Skip => "skip",
         }
     }
+
+    /// The verdict as shown to people. A research call, not a trade instruction.
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Buy => "CLEARED",
+            Action::Watch => "MONITOR",
+            Action::Skip => "REJECTED",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,12 +79,12 @@ pub fn decide(checks: &[CheckResult], score: i32, judgments: Option<&TokenJudgme
             .collect::<Vec<_>>()
     };
     if score < rules.min_buy_score - 20 {
-        let mut r = vec![format!("Score {score} is far below your {} buy threshold.", rules.min_buy_score)];
+        let mut r = vec![format!("Score {score} is far below your {} clearance threshold.", rules.min_buy_score)];
         r.extend(warn_reasons());
         return d(Action::Skip, 4, r);
     }
     if score < rules.min_buy_score {
-        let mut r = vec![format!("Score {score} is below your {} buy threshold.", rules.min_buy_score)];
+        let mut r = vec![format!("Score {score} is below your {} clearance threshold.", rules.min_buy_score)];
         r.extend(warn_reasons());
         return d(Action::Watch, 5, r);
     }
@@ -94,7 +103,7 @@ pub fn decide(checks: &[CheckResult], score: i32, judgments: Option<&TokenJudgme
     let head = if warnings == 0 {
         format!("All checks clear, score {score}.")
     } else {
-        format!("No dealbreakers and score {score} meets your {} buy threshold; {warnings} warning(s) below.", rules.min_buy_score)
+        format!("No dealbreakers and score {score} meets your {} clearance threshold; {warnings} warning(s) below.", rules.min_buy_score)
     };
     d(Action::Buy, 8, vec![head])
 }
