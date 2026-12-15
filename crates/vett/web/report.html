@@ -159,6 +159,7 @@
       <div class="eyebrow" style="margin-bottom:12px">Solana token scout · track record</div>
       <h1>Every call, and what happened next.</h1>
       <p id="lede">Loading…</p>
+      <div class="seg" id="scope" role="group" aria-label="Which calls" style="margin-top:18px"></div>
     </div>
 
     <section class="kpis" id="kpis" aria-label="Headline numbers"></section>
@@ -205,6 +206,7 @@
     </div>
     <section>
       <div class="toolbar">
+        <div class="seg" id="scope-calls" role="group" aria-label="Which calls"></div>
         <div class="grow"><input type="search" id="q" placeholder="Search symbol or address" aria-label="Search"></div>
         <div class="seg" id="f-action" role="group" aria-label="Call"></div>
         <select id="f-outcome" aria-label="Outcome">
@@ -269,8 +271,7 @@
     <section class="kpis" id="ap-kpis"></section>
     <section>
       <header>
-        <div><h2>Positions</h2><p>Open positions first, then the latest closed ones.</p></div>
-        <div class="seg" id="f-mode" role="group" aria-label="Mode"></div>
+        <div><h2>Paper positions</h2><p>Open first, then the latest closed. Follows the Current rules / All calls switch on the Overview.</p></div>
       </header>
       <div class="table"><div class="scroll"><table id="positions"></table></div></div>
     </section>
@@ -291,7 +292,11 @@
 <script>
 const GT = p => `https://www.geckoterminal.com/solana/pools/${p}`;
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const pct = x => x == null || !isFinite(x) ? "–" : Math.abs(x) < 0.005 ? "0%" : `${x > 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`;
+// Above +5,000% a pool's quoted price is almost always broken (one side drained), not a real move.
+const OUTLIER = 50;
+const pct = x => x == null || !isFinite(x) ? "–" : x > OUTLIER ? "n/a" : Math.abs(x) < 0.005 ? "0%" : `${x > 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`;
+// A reading counts only if it's measured and its price is believable.
+const sane = o => o && o.label !== "unknown" && !(o.change != null && o.change > OUTLIER);
 const share = (a, b) => b ? `${Math.round(100 * a / b)}%` : "–";
 const usd = x => x == null ? "–" : x >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `$${(x / 1e3).toFixed(1)}k` : `$${x.toFixed(0)}`;
 const sol = l => `${(l / 1e9).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} SOL`;
@@ -304,7 +309,12 @@ const tokenLink = (sym, pool) => pool ? `<a class="tok" href="${GT(pool)}" targe
 const callChip = a => `<span class="chip ${a}">${ACT[a] || a}</span>`;
 
 let data = null;
-const st = { horizon: "24h", action: "all", outcome: "all", liq: 0, q: "", page: 1, mode: "all" };
+const st = { horizon: "now", action: "all", outcome: "all", liq: 0, q: "", page: 1, scope: "current" };
+// Calls in the chosen scope: the current, conservative rules (default) or every call.
+const inScope = r => st.scope === "all" || r.at >= data.rules_since;
+function scopeSwitch(id) {
+  seg(id, [["current", "Current rules (since Dec 15)"], ["all", "All calls"]], st.scope, v => { st.scope = v; st.page = 1; renderOverview(); renderCalls(); });
+}
 const PER_PAGE = 25;
 
 // Routing between the four views.
@@ -325,41 +335,59 @@ function seg(id, options, current, onPick) {
 
 // Worst thing that happened to a token across all measurements.
 function fate(r) {
-  const os = [r.o1h, r.o6h, r.o24h, r.now].filter(o => o && o.label !== "unknown");
-  if (!os.length) return { kind: "pending" };
-  const bad = os.find(o => BAD.has(o.label));
-  if (bad) return { kind: "bad", o: bad };
-  const last = r.now || r.o24h || r.o6h || r.o1h;
+  const named = [["1h", r.o1h], ["6h", r.o6h], ["24h", r.o24h], ["now", r.now]].filter(([, o]) => sane(o));
+  if (!named.length) return { kind: "pending" };
+  const bad = named.find(([, o]) => BAD.has(o.label));
+  if (bad) return { kind: "bad", o: bad[1], when: bad[0] };
+  const last = [r.now, r.o24h, r.o6h, r.o1h].find(sane);
   return { kind: "ok", up: last && last.change > 0 };
 }
 
 function cell(o) {
   if (!o || o.label === "unknown") return `<span class="muted">–</span>`;
+  if (!sane(o)) return `<span class="muted" title="The pool's quoted price was broken (usually one side drained)">n/a</span>`;
   if (BAD.has(o.label)) return `<span class="chip badc">${LABEL[o.label]}</span>`;
   return `<span class="num ${o.change > 0 ? "good" : o.change < 0 ? "bad" : ""}">${pct(o.change)}</span>`;
 }
 
 /* ---------- Overview ---------- */
+const median = xs => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+
 function renderOverview() {
-  document.getElementById("lede").textContent =
-    `Vett has vetted ${data.tokens.toLocaleString()} new Solana pools since ${when(data.since)}. Each call is committed onchain before the outcome is known, then tracked for 24 hours. Calls before Dec 15 used the first, fast-entry rules (tokens from 15 minutes old); their results are why every preset now waits longer.`;
-  const h24 = data.horizons.find(x => x.horizon === "24h").actions;
-  const by = a => h24.find(x => x.action === a) || { bad: 0, measured: 0 };
-  const b = by("buy"), s = by("skip");
+  scopeSwitch("scope");
+  const rows = data.recent.filter(inScope);
+  const cur = st.scope === "current";
+  document.getElementById("lede").textContent = cur
+    ? `Since ${when(data.rules_since)}, Vett runs conservative presets that wait for tokens to age and want deep liquidity. ${rows.length.toLocaleString()} tokens vetted under these rules so far; each call is committed onchain before its outcome is known, then tracked for 24 hours. The sample is still small.`
+    : `All ${data.tokens.toLocaleString()} tokens since ${when(data.since)}. Calls before Dec 15 used the first, fast-entry rules (tokens from 15 minutes old): the tokens they cleared mostly rugged within a day, which is why every preset now waits longer.`;
+
+  const by = a => rows.filter(r => r.action === a);
+  const tally = list => { const f = list.map(fate).filter(x => x.kind !== "pending"); return { n: f.length, bad: f.filter(x => x.kind === "bad").length }; };
+  const c = tally(by("buy")), m = tally(by("watch")), rj = tally(by("skip"));
+  const liquid = by("skip").filter(r => (r.liquidity || 0) >= 5000);
+  const avoided = liquid.filter(r => fate(r).kind === "bad");
+  const small = n => n < 20 ? " · small sample" : "";
   const k = [
-    ["Tokens vetted", data.tokens.toLocaleString(), `${data.totals.buy || 0} cleared · ${data.totals.watch || 0} monitor · ${data.totals.skip || 0} rejected`],
-    ["Cleared, went bad · 24h", share(b.bad, b.measured), `${b.bad} of ${b.measured} measured`],
-    ["Rejected, went bad · 24h", share(s.bad, s.measured), `${s.bad} of ${s.measured} measured`],
-    ["Rugs avoided", data.avoided.count.toLocaleString(), `of ${data.avoided.liquid_skips} rejections with ≥ ${usd(data.avoided.min_liquidity)} liquidity`],
+    ["Tokens vetted", rows.length.toLocaleString(), `${by("buy").length} cleared · ${by("watch").length} monitor · ${by("skip").length} rejected`],
+    ["Cleared, went bad", share(c.bad, c.n), `${c.bad} of ${c.n} measured${small(c.n)}`],
+    ["Monitor, went bad", share(m.bad, m.n), `${m.bad} of ${m.n} measured${small(m.n)}`],
+    ["Rejected, went bad", share(rj.bad, rj.n), `${rj.bad} of ${rj.n} measured · ${avoided.length} were liquid`],
   ];
   document.getElementById("kpis").innerHTML = k.map(([l, v, sub]) =>
     `<div class="card kpi"><div class="eyebrow">${esc(l)}</div><div class="value num">${esc(v)}</div><div class="sub">${esc(sub)}</div></div>`).join("");
 
   seg("horizon", [["1h", "1 h"], ["6h", "6 h"], ["24h", "24 h"], ["now", "Now"]], st.horizon, v => { st.horizon = v; renderOverview(); });
-  const rows = data.horizons.find(x => x.horizon === st.horizon).actions;
+  const key = st.horizon === "now" ? "now" : "o" + st.horizon;
+  const table = ["buy", "watch", "skip"].map(action => {
+    const os = by(action).map(r => r[key]).filter(sane);
+    const counts = {};
+    os.forEach(o => counts[o.label] = (counts[o.label] || 0) + 1);
+    const changes = os.map(o => o.change).filter(x => x != null);
+    return { action, measured: os.length, counts, bad: os.filter(o => BAD.has(o.label)).length, up: changes.filter(x => x > 0).length, median_change: median(changes) };
+  });
   document.getElementById("cmp").innerHTML =
     `<thead><tr><th>Call</th><th class="r">Tokens</th><th>Went bad</th><th class="r">LP pulled</th><th class="r">Crashed</th><th class="r">Dead</th><th class="r">Price up</th><th class="r">Median</th></tr></thead><tbody>` +
-    rows.map(r => {
+    table.map(r => {
       const ok = r.measured - r.bad;
       return `<tr><td>${callChip(r.action)}</td>
       <td class="r num">${r.measured}</td>
@@ -370,24 +398,27 @@ function renderOverview() {
       <td class="r num ${r.median_change > 0 ? "good" : r.median_change < 0 ? "bad" : ""}">${pct(r.median_change)}</td></tr>`;
     }).join("") + "</tbody>";
 
-  const a = data.avoided;
-  document.getElementById("avoided-note").textContent = `Liquid tokens (≥ ${usd(a.min_liquidity)}) Vett rejected that later rugged, crashed or died.`;
-  document.getElementById("avoided").innerHTML = a.examples.length
-    ? a.examples.slice(0, 5).map(e => `<li>
+  document.getElementById("avoided-note").textContent = `Liquid tokens (≥ $5k) Vett rejected that later rugged, crashed or died: ${avoided.length} of ${liquid.length}.`;
+  document.getElementById("avoided").innerHTML = avoided.length
+    ? avoided.slice(0, 5).map(e => { const f = fate(e); return `<li>
         <div class="line">${tokenLink(e.symbol, e.pool)}<span class="muted num" style="font-size:13px">${usd(e.liquidity)} liq at call</span>
-          <span style="margin-left:auto" class="chip badc">${LABEL[e.outcome]} ${e.when === "now" ? "by now" : "within " + e.when}</span></div>
-        <div class="reason" title="${esc(e.reason)}">${esc(e.reason)}</div></li>`).join("")
+          <span style="margin-left:auto" class="chip badc">${LABEL[f.o.label]} ${f.when === "now" ? "by now" : "within " + f.when}</span></div>
+        <div class="reason" title="${esc(e.reason)}">${esc(e.reason)}</div></li>`; }).join("")
     : `<li class="empty">None measured yet.</li>`;
 
-  const max = Math.max(1, ...data.skip_reasons.map(r => r.count));
-  document.getElementById("reasons").innerHTML = data.skip_reasons.map(r =>
-    `<div class="row"><span class="lab" title="${esc(r.label)}">${esc(r.label)}</span><div class="bar"><span style="width:${100 * r.count / max}%"></span></div><span class="num muted" style="text-align:right">${r.count}</span></div>`).join("");
+  const reasons = {};
+  by("skip").forEach(r => { let l = (r.reason || "").split(":")[0].trim(); if (l.startsWith("Score ")) l = "Score below threshold"; reasons[l || "Other"] = (reasons[l || "Other"] || 0) + 1; });
+  const top = Object.entries(reasons).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const max = Math.max(1, ...top.map(r => r[1]));
+  document.getElementById("reasons").innerHTML = top.map(([label, count]) =>
+    `<div class="row"><span class="lab" title="${esc(label)}">${esc(label)}</span><div class="bar"><span style="width:${100 * count / max}%"></span></div><span class="num muted" style="text-align:right">${count}</span></div>`).join("");
 }
 
 /* ---------- Calls ---------- */
 function filteredCalls() {
   const q = st.q.trim().toLowerCase();
   return data.recent.filter(r => {
+    if (!inScope(r)) return false;
     if (st.action !== "all" && r.action !== st.action) return false;
     if (st.liq && !((r.liquidity || 0) >= st.liq)) return false;
     if (q && !(String(r.symbol || "").toLowerCase().includes(q) || String(r.mint || "").toLowerCase().startsWith(q) || String(r.pool || "").toLowerCase().startsWith(q))) return false;
@@ -403,8 +434,10 @@ function filteredCalls() {
 }
 
 function renderCalls() {
-  const counts = { all: data.recent.length };
-  for (const r of data.recent) counts[r.action] = (counts[r.action] || 0) + 1;
+  scopeSwitch("scope-calls");
+  const scoped = data.recent.filter(inScope);
+  const counts = { all: scoped.length };
+  for (const r of scoped) counts[r.action] = (counts[r.action] || 0) + 1;
   seg("f-action", ["all", "buy", "watch", "skip"].map(a => [a, `${a === "all" ? "All" : ACT[a]} <span class="muted">${counts[a] || 0}</span>`]), st.action,
     v => { st.action = v; st.page = 1; renderCalls(); });
   document.getElementById("f-outcome").value = st.outcome;
@@ -420,7 +453,7 @@ function renderCalls() {
     ? `<thead><tr><th>Token</th><th>Call</th><th class="r">Score</th><th class="r">Liq at call</th><th class="r">+1h</th><th class="r">+6h</th><th class="r">+24h</th><th class="r">Now</th><th>Reason</th></tr></thead><tbody>` +
       slice.map(r => `<tr>
         <td>${tokenLink(r.symbol, r.pool)}<span class="sub2">${when(r.at)}</span></td>
-        <td>${callChip(r.action)}</td>
+        <td>${callChip(r.action)}${r.at < data.rules_since ? `<span class="sub2" title="Made with the first, fast-entry rules">old rules</span>` : ""}</td>
         <td class="r num">${r.score}</td>
         <td class="r num">${usd(r.liquidity)}</td>
         <td class="r">${cell(r.o1h)}</td><td class="r">${cell(r.o6h)}</td><td class="r">${cell(r.o24h)}</td>
@@ -445,7 +478,7 @@ document.getElementById("q").addEventListener("input", e => { st.q = e.target.va
 document.getElementById("f-outcome").addEventListener("change", e => { st.outcome = e.target.value; st.page = 1; renderCalls(); });
 document.getElementById("f-liq").addEventListener("change", e => { st.liq = +e.target.value; st.page = 1; renderCalls(); });
 document.getElementById("avoided-all").addEventListener("click", () => {
-  Object.assign(st, { action: "skip", outcome: "bad", liq: 5000, q: "", page: 1 });
+  Object.assign(st, { action: "skip", outcome: "bad", liq: 5000, q: "", page: 1 });  // keeps the current scope
   document.getElementById("q").value = "";
   if (data) renderCalls();
 });
@@ -504,28 +537,29 @@ function renderSignals() {
 }
 const pct2 = x => `${Math.round(x * 100)}%`;
 
-/* ---------- Autopilot ---------- */
+/* ---------- Autopilot (paper portfolio) ---------- */
+// Exit reasons quote the pool's price; a broken price (one side drained) shows as an absurd %.
+const cleanExit = t => String(t || "").replace(/[+−-]\d{5,}%/g, "(broken price)");
 function renderAutopilot() {
   const ap = data.autopilot;
   const pl = m => m.sol_in ? m.sol_out / m.sol_in - 1 : null;
-  const card = (label, m) => {
+  const card = (label, m, note) => {
     const ch = pl(m);
     return `<div class="card kpi"><div class="eyebrow">${label}</div>
       <div class="value num ${ch == null ? "" : ch >= 0 ? "good" : "bad"}">${ch == null ? "–" : pct(ch)}</div>
-      <div class="sub">${m.closed} closed · ${m.wins} won · ${m.open.length} open</div></div>`;
+      <div class="sub">${m.closed} closed · ${m.wins} won · ${m.open.length} open${note ? " · " + note : ""}</div></div>`;
   };
   const b = ap.blocked;
-  document.getElementById("ap-kpis").innerHTML = card("Paper P&amp;L", ap.paper) + card("Live P&amp;L", ap.live) +
+  document.getElementById("ap-kpis").innerHTML = card("Paper P&amp;L · current rules", ap.paper_current, ap.paper_current.closed < 10 ? "small sample" : "") +
+    card("Paper P&amp;L · all time", ap.paper, "incl. old rules") +
     `<div class="card kpi"><div class="eyebrow">Blocked by price guard</div><div class="value num">${b.count}</div>
       <div class="sub">${b.measured ? `${b.up} of ${b.measured} up 1 h later` : "No 1 h result yet"}</div></div>`;
 
-  seg("f-mode", [["all", "All"], ["paper", "Paper"], ["live", "Live"]], st.mode, v => { st.mode = v; renderAutopilot(); });
-  const tag = (list, mode, status) => list.map(p => ({ ...p, mode, status }));
-  let rows = [...tag(ap.paper.open, "paper", "open"), ...tag(ap.live.open, "live", "open"),
-    ...[...tag(ap.paper.recent_closed, "paper", "closed"), ...tag(ap.live.recent_closed, "live", "closed")].sort((a, b) => (b.closed_at || 0) - (a.closed_at || 0))];
-  if (st.mode !== "all") rows = rows.filter(p => p.mode === st.mode);
+  const src = st.scope === "all" ? ap.paper : ap.paper_current;
+  const tag = (list, status) => list.map(p => ({ ...p, status }));
+  const rows = [...tag(src.open, "open"), ...tag(src.recent_closed, "closed")];
   document.getElementById("positions").innerHTML = rows.length
-    ? `<thead><tr><th>Token</th><th>Mode</th><th>Status</th><th class="r">In</th><th class="r">Result</th><th>Exit</th></tr></thead><tbody>` +
+    ? `<thead><tr><th>Token</th><th>Status</th><th class="r">In</th><th class="r">Result</th><th>Exit</th></tr></thead><tbody>` +
       rows.map(p => {
         const ch = p.status === "open" ? p.change : p.sol_out / p.sol_in - 1;
         const res = p.status === "open"
@@ -533,12 +567,11 @@ function renderAutopilot() {
           : `<span class="${ch > 0 ? "good" : ch < 0 ? "bad" : ""}">${pct(ch)}</span><span class="sub2">${sol(p.sol_out)} back</span>`;
         const t = p.status === "open" ? p.opened_at : p.closed_at;
         return `<tr><td><span class="tok">${esc(p.symbol || "?")}</span><span class="sub2">${t ? when(t) : ""}</span></td>
-          <td><span class="chip ${p.mode === "live" ? "acc" : ""}">${p.mode}</span></td>
           <td>${p.status === "open" ? `<span class="chip watch">open</span>` : `<span class="chip">closed</span>`}</td>
           <td class="r num">${sol(p.sol_in)}</td><td class="r num">${res}</td>
-          <td><div class="reason">${esc(p.exit || (p.trims ? `${p.trims} profit-take${p.trims > 1 ? "s" : ""}` : "–"))}</div></td></tr>`;
+          <td><div class="reason">${esc(cleanExit(p.exit) || (p.trims ? `${p.trims} profit-take${p.trims > 1 ? "s" : ""}` : "–"))}</div></td></tr>`;
       }).join("") + "</tbody>"
-    : `<tbody><tr><td class="empty">No positions yet.</td></tr></tbody>`;
+    : `<tbody><tr><td class="empty">No paper positions under the current rules yet.</td></tr></tbody>`;
 }
 
 /* ---------- Method + footer ---------- */
@@ -557,7 +590,7 @@ function renderMethod() {
     <h3>Rules versions</h3>
     <p>Until Dec 15 the scout judged tokens from 15 minutes old with $8k of liquidity. Those calls are most of this page, and the tokens they cleared mostly rugged within a day. Since Dec 15 the presets are conservative: Degen waits 1 hour and wants $25k, Balanced 6 hours and $50k, Strict 3 days and $150k.</p>
     <h3>Tuned on this data</h3>
-    <p>On Dec 15 the check weights were retuned from the Signals tab. <strong>Stronger:</strong> the dust-buy warning now starts at 30% of buys, where outcomes split (62% against 38% went bad), and costs 20 points instead of 10. An unclear impersonation reading costs 10 (flagged tokens: 1.16× the rug rate and −66% by 24 h). <strong>Weaker:</strong> a low GeckoTerminal trust score and missing project links cost nothing now, and thin liquidity costs 3, because flagged tokens did no worse. <strong>Kept:</strong> top-10 concentration (flagged tokens fell 48% by 24 h against 17%). Wash trading stays too: flagged tokens rarely rug, but they rarely rise either. Replayed over past Balanced verdicts, BUYs that went bad fell from 70% to 64%, and their 24 h median went from −17% to −4%. That replay is in-sample, so the Signals tab keeps measuring.</p>
+    <p>On Dec 15 the check weights were retuned from the Signals tab. <strong>Stronger:</strong> the dust-buy warning now starts at 30% of buys, where outcomes split (62% against 38% went bad), and costs 20 points instead of 10. An unclear impersonation reading costs 10 (flagged tokens: 1.16× the rug rate and −66% by 24 h). <strong>Weaker:</strong> a low GeckoTerminal trust score and missing project links cost nothing now, and thin liquidity costs 3, because flagged tokens did no worse. <strong>Kept:</strong> top-10 concentration (flagged tokens fell 48% by 24 h against 17%). Wash trading stays too: flagged tokens rarely rug, but they rarely rise either. Replayed over past Balanced verdicts, Cleared calls that went bad fell from 70% to 64%, and their 24 h median went from −17% to −4%. That replay is in-sample, so the Signals tab keeps measuring.</p>
     <h3>Proof</h3>
     <p>Every verdict is hashed and committed onchain <strong>before</strong> its outcome is known: ${g.verdicts.toLocaleString()} verdicts in ${g.batches} batches on the <code>vett_registry</code> program (${esc(g.cluster || "devnet")}). See ${tx}.</p>`;
   document.getElementById("footer").innerHTML = `Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> (onchain API) and Solana. Research, not financial advice.`;

@@ -328,7 +328,7 @@ async fn on_command(bot: Bot, msg: Message, cmd: Command, ctx: Arc<BotCtx>) -> R
             let prefs = ctx.store.subscribe_chat(chat.0).await.map_err(internal)?;
             let text = format!(
                 "<b>Vett</b> screens every new Solana pool against your rules, drops obvious risks with a reason, \
-                 and alerts you to the ones worth a look. Every number links to its data.\n\n\
+                 and alerts you to the ones worth a look, with links to the data behind each call.\n\n\
                  You're subscribed with the <b>{}</b> preset, {} alerts. Pick a preset:\n\n{}",
                 preset_name(prefs.preset),
                 level_name(&prefs.min_action),

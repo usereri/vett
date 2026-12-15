@@ -21,6 +21,9 @@ use crate::store::{Store, now};
 
 const PAGE: &str = include_str!("../web/report.html");
 const LANDING: &str = include_str!("../web/landing.html");
+/// When the conservative presets took over (Dec 15 2026, 07:39:30 UTC). Earlier calls were made
+/// with the first, fast-entry rules; the page shows current-rules results by default.
+const RULES_V2_AT: i64 = 1_797_320_370;
 /// "Avoided" needs at least this much liquidity at the verdict.
 const AVOIDED_MIN_LIQ: f64 = 5_000.0;
 // Rows sent to the page, which paginates and filters them client-side.
@@ -228,6 +231,7 @@ async fn build(store: &Store) -> anyhow::Result<Value> {
 
     Ok(json!({
         "generated_at": now(),
+        "rules_since": RULES_V2_AT,
         "since": firsts.iter().map(|f| f.at).min(),
         "tokens": firsts.len(),
         "verdicts": sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM verdicts").fetch_one(pool).await?,
@@ -246,8 +250,10 @@ async fn build(store: &Store) -> anyhow::Result<Value> {
 
 /// Autopilot results across all chats (no chat ids leave the server).
 async fn autopilot(store: &Store) -> anyhow::Result<Value> {
+    // Paper trading only: live mode is an advanced, opt-in extra and not part of the public record.
     let mut modes = serde_json::Map::new();
-    for (paper, name) in [(1, "paper"), (0, "live")] {
+    for (since, name) in [(0, "paper"), (RULES_V2_AT, "paper_current")] {
+        let paper = 1;
         let r = sqlx::query(
             "SELECT \
                SUM(status = 'closed') AS closed, \
@@ -255,16 +261,18 @@ async fn autopilot(store: &Store) -> anyhow::Result<Value> {
                SUM(CASE WHEN status = 'closed' THEN sol_in_lamports ELSE 0 END) AS sol_in, \
                SUM(CASE WHEN status = 'closed' THEN COALESCE(sol_out_lamports, 0) ELSE 0 END) AS sol_out, \
                SUM(status = 'open') AS open \
-             FROM positions WHERE paper = ?",
+             FROM positions WHERE paper = ? AND opened_at >= ?",
         )
         .bind(paper)
+        .bind(since)
         .fetch_one(&store.pool)
         .await?;
         let open = sqlx::query(
             "SELECT symbol, mint, opened_at, sol_in_lamports, COALESCE(sol_out_lamports, 0) AS taken, trims_done, entry_price_usd, last_price_usd \
-             FROM positions WHERE paper = ? AND status = 'open' ORDER BY opened_at DESC",
+             FROM positions WHERE paper = ? AND status = 'open' AND opened_at >= ? ORDER BY opened_at DESC",
         )
         .bind(paper)
+        .bind(since)
         .fetch_all(&store.pool)
         .await?
         .iter()
@@ -279,9 +287,10 @@ async fn autopilot(store: &Store) -> anyhow::Result<Value> {
         .collect::<Vec<_>>();
         let closed = sqlx::query(
             "SELECT symbol, mint, closed_at, sol_in_lamports, COALESCE(sol_out_lamports, 0) AS sol_out, exit_reason FROM positions \
-             WHERE paper = ? AND status = 'closed' ORDER BY closed_at DESC LIMIT 20",
+             WHERE paper = ? AND status = 'closed' AND opened_at >= ? ORDER BY closed_at DESC LIMIT 20",
         )
         .bind(paper)
+        .bind(since)
         .fetch_all(&store.pool)
         .await?
         .iter()
@@ -304,7 +313,7 @@ async fn autopilot(store: &Store) -> anyhow::Result<Value> {
             }),
         );
     }
-    let blocked = sqlx::query("SELECT price_usd, reserve_usd, price_1h, reserve_1h FROM blocked_buys").fetch_all(&store.pool).await?;
+    let blocked = sqlx::query("SELECT price_usd, reserve_usd, price_1h, reserve_1h FROM blocked_buys WHERE paper = 1").fetch_all(&store.pool).await?;
     let mut changes = Vec::new();
     for b in &blocked {
         let (p0, r0, p1, r1): (Option<f64>, Option<f64>, Option<f64>, Option<f64>) =

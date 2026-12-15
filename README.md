@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/usereri/vett/actions/workflows/ci.yml/badge.svg)](https://github.com/usereri/vett/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Telegram](https://img.shields.io/badge/Telegram-@vettSol__bot-229ED9?logo=telegram&logoColor=white)](https://t.me/vettSol_bot)
 
-**A research agent for Solana's long tail.** Vett vets new tokens with CoinGecko's onchain data, cites the source of every number, and commits each verdict to Solana before the outcome is known, so its track record can't be edited after the fact.
+**A research agent for Solana's long tail.** Vett vets new tokens with CoinGecko's onchain data, links each call to the data behind it, and commits each verdict to Solana before the outcome is known, so its track record can't be edited after the fact.
 
 > **▶ Try it now: open [@vettSol_bot](https://t.me/vettSol_bot) in Telegram and send `/start`.** It runs 24/7 on Fly.io; nothing to install, no API key.
 >
@@ -15,12 +15,14 @@
 3. Send `/vett <token address or ticker>` for an on-demand report on any Solana token.
 4. Optional: `/autopilot` starts a **paper portfolio** that follows your Cleared calls on real quotes, risking nothing.
 
+Cleared alerts are rare on purpose: the presets wait for tokens to survive their launch. To see Vett work right away, send `/vett` on any token, or loosen `/rules` › ⚙️ Customize.
+
 No account, wallet or API key needed: the hosted instance runs on the project's own CoinGecko key. To keep that shared key within budget, each chat gets 20 on-demand reports a day (alerts are unlimited).
 
 | Command | What it does |
 |---|---|
 | `/start` | Subscribe and pick a preset |
-| `/vett <mint or ticker>` | Full report: every check, the score, the verdict and each number's source |
+| `/vett <mint or ticker>` | Full report: every check, the score, the verdict, and links to the pool and token data |
 | `/rules` | Your rules. ⚙️ Customize overrides the preset's minimum token age, liquidity and clearance score (handy for trying Vett without waiting days) |
 | `/status` | Scout stats, your report card, paper P&L and the onchain record |
 | `/autopilot` | Paper portfolio (private chat). ⚙️ Settings holds the balance reset, trade size, limits and exit profile |

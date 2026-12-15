@@ -290,7 +290,14 @@ async fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&p)?);
             } else {
-                println!("verdict #{} {} → {} (score {}) at {}", p.verdict_id, p.mint, p.action, p.score, p.vetted_at);
+                // The hashed leaf keeps the stored action ("buy"); people see the verdict's name.
+                let shown = match p.action.as_str() {
+                    "buy" => "CLEARED",
+                    "watch" => "MONITOR",
+                    "skip" => "REJECTED",
+                    other => other,
+                };
+                println!("verdict #{} {} → {shown} (stored as \"{}\", score {}) at {}", p.verdict_id, p.mint, p.action, p.score, p.vetted_at);
                 println!("leaf   {}\n       = sha256(0x00 || \"{}\")", p.leaf_hex, p.leaf_bytes);
                 println!("proof  {} step(s): {}", p.proof_hex.len(), p.proof_hex.join(", "));
                 println!("batch  #{} {} (root {})", p.batch_index, p.batch_pda, p.onchain_root_hex);

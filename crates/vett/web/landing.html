@@ -177,7 +177,7 @@
         <ol class="steps">
           <li><h3>Open the bot</h3><p>Open <a href="https://t.me/vettSol_bot" target="_blank" rel="noopener">@vettSol_bot</a> in Telegram and send <code>/start</code>. If you were given an invite link, open that instead: it fills in the access code.</p></li>
           <li><h3>Pick a preset</h3><p><b>Degen</b>, <b>Balanced</b> or <b>Strict</b>: how old, liquid and well distributed a token must be. <code>/rules</code> › ⚙️ Customize fine-tunes it.</p></li>
-          <li><h3>Get Cleared calls</h3><p>Tokens that pass arrive as <b>Cleared</b> (or <b>Monitor</b>) alerts, each with its reasons and links to the data behind every number.</p></li>
+          <li><h3>Get Cleared calls</h3><p>Tokens that pass arrive as <b>Cleared</b> (or <b>Monitor</b>) alerts, each with its reasons and links to the data behind it.</p></li>
           <li><h3>Ask about any token</h3><p>Send <code>/vett &lt;address or ticker&gt;</code> for a full report. <code>/autopilot</code> starts a paper portfolio that follows your Cleared calls, risking nothing.</p></li>
         </ol>
         <p class="note">Shared server: 20 on-demand reports per chat per day. Alerts are unlimited.</p>
@@ -187,12 +187,12 @@
         <div class="bubble me">/vett WBR</div>
         <div class="bubble bot">
           🟢 <b>CLEARED</b> · <b>WBR</b> · score 95/100<br>
-          Liquidity $180k · top-10 holders 9% · dev 0.0% · 3 days old
-          <div class="row"><span class="ok">✓</span><span>Mint and freeze authority revoked</span></div>
-          <div class="row"><span class="ok">✓</span><span>No liquidity removed · real buyers</span></div>
-          <div class="row"><span class="ok">✓</span><span>Large holders have unrelated wallets</span></div>
-          <div class="row"><span class="wn">!</span><span>Thin trading in the last hour</span></div>
-          <div class="src">Data: CoinGecko · verdict committed onchain</div>
+          liq $179.7k · top-10 0.5% · dev 0.0% · 58 tx/1h · age 3 days
+          <div class="row"><span class="ok">✓</span><span>Mint and freeze authority revoked onchain</span></div>
+          <div class="row"><span class="ok">✓</span><span>$0 liquidity removed · 2% of recent buys under $1</span></div>
+          <div class="row"><span class="ok">✓</span><span>No holder or top trader in Vett's rug-wallet memory</span></div>
+          <div class="row"><span class="wn">!</span><span>58 trades in the last hour (want 60)</span></div>
+          <div class="src">From Vett's real verdict on WBR, Dec 15 · data: CoinGecko, Solana RPC</div>
         </div>
       </div>
     </div>
@@ -224,7 +224,7 @@
         <tr><td class="what">Token info<span class="ep"><code>/tokens/{address}/info</code></span></td>
           <td class="ins">Mint and freeze authority, developer holding, socials and the description, which an AI model reads for scam wording and impersonation.</td></tr>
         <tr><td class="what">Pool trades<span class="ep"><code>/pools/{pool}/trades</code></span></td>
-          <td class="ins"><b>Real buyers:</b> the share of buys under $1 that bots spray to fake activity, the strongest rug predictor in Vett's data. Also wash trading, and whether anyone but the developer can sell.</td></tr>
+          <td class="ins"><b>Real buyers:</b> the share of buys under $1 that bots spray to fake activity, one of the strongest rug predictors in Vett's data. Also wash trading, and whether anyone but the developer can sell.</td></tr>
         <tr><td class="what">Liquidity events<span class="ep"><code>/pools/{pool}/liquidity_events</code></span></td>
           <td class="ins">Liquidity already removed, as a share of peak: the rug in progress.</td></tr>
         <tr><td class="what">Top traders<span class="ep"><code>/tokens/{address}/top_traders</code></span></td>

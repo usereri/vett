@@ -4,11 +4,11 @@ Set these with @BotFather: /setabouttext, /setdescription, /setuserpic, /setdesc
 
 ## About (shown on the bot's profile, max 120 chars)
 
-Scouts every new Solana pool and vets tokens against your rules. Risks dropped with a reason. Data by CoinGecko.
+Research agent for Solana tokens: vets them against your rules, with the reasons. Data by CoinGecko.
 
 ## Description (shown in an empty chat before /start, max 512 chars)
 
-🔎 Vett screens every new Solana pool the moment it appears and tells you which tokens are worth a look.
+🔎 Vett researches new Solana tokens once they have survived their launch, and tells you which ones clear due diligence.
 
 • Checks liquidity, holder concentration, dev wallet, mint/freeze authority, Token-2022 extensions and honeypot patterns
 • Pick a preset (Degen, Balanced, Strict) and get Cleared or Monitor alerts
