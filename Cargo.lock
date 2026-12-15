@@ -4923,7 +4923,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "solana-sdk",
  "sqlx",
  "teloxide",

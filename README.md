@@ -90,7 +90,7 @@ Settings › Mode › Live trades the same way from a per-user agent wallet on m
 
 ## Blinks
 
-`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett has cleared the token. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign. With `VETT_PUBLIC_URL` set, every alert links its Blink via dial.to.
+`GET /api/actions/vett?mint=<mint>` returns a card with **Buy 0.1 / 0.5 SOL** buttons, disabled with the reason unless Vett has cleared the token. On click, the server re-checks the verdict, gets a Jupiter quote, runs the price guard, and only then returns a swap for the viewer's own wallet to sign.
 
 ## Run your own instance
 

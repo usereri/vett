@@ -74,12 +74,6 @@ impl BlinkCtx {
     }
 }
 
-/// Link that opens a token's Blink on dial.to (needs a public HTTPS `VETT_PUBLIC_URL`).
-pub fn dial_to_link(public_url: &str, mint: &str) -> String {
-    let action = format!("solana-action:{public_url}{PATH}?mint={mint}");
-    format!("https://dial.to/?{}", serde_urlencoded::to_string([("action", action)]).unwrap_or_default())
-}
-
 pub fn router(ctx: Arc<BlinkCtx>) -> Router {
     Router::new()
         .route("/actions.json", get(actions_json).options(actions_json))
@@ -243,15 +237,4 @@ async fn post_action(State(ctx): State<Arc<BlinkCtx>>, Query(p): Query<Params>, 
             v.score
         ),
     })))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dial_to_link_encodes_the_action_url() {
-        let l = dial_to_link("https://vett.example", "MINT");
-        assert_eq!(l, "https://dial.to/?action=solana-action%3Ahttps%3A%2F%2Fvett.example%2Fapi%2Factions%2Fvett%3Fmint%3DMINT");
-    }
 }
